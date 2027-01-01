@@ -75,6 +75,7 @@ export interface EngineCallbacks {
   onEditSign?: (wx: number, wy: number, wz: number) => void;
   onOreMined?: (wx: number, wy: number, wz: number, ore: 'silver' | 'gold') => void;
   onMineDenied?: (msg: string) => void;
+  canPlaceBlock?: (blockId: number) => boolean;
 }
 
 interface ChunkRenderEntry {
@@ -159,6 +160,42 @@ function detectSoftwareWebGL(renderer: THREE.WebGLRenderer): boolean {
   }
 }
 
+function makeCrackTexture(stage: number): THREE.CanvasTexture {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+  let seed = 1337;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const lines = 5 + stage * 6;
+  ctx.strokeStyle = 'rgba(10, 10, 12, 0.78)';
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'square';
+  for (let i = 0; i < lines; i++) {
+    let x = 20 + rnd() * 24;
+    let y = 20 + rnd() * 24;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    const seg = 2 + Math.floor(rnd() * 3);
+    for (let s = 0; s < seg; s++) {
+      x += (rnd() - 0.5) * 28;
+      y += (rnd() - 0.5) * 28;
+      ctx.lineTo(Math.max(2, Math.min(size - 2, x)), Math.max(2, Math.min(size - 2, y)));
+    }
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export class VoxelEngine {
   private readonly container: HTMLElement;
   private readonly callbacks: EngineCallbacks;
@@ -201,6 +238,11 @@ export class VoxelEngine {
   private readonly dirtyQueue: string[] = [];
   private readonly dirtySet = new Set<string>();
   private readonly targetBox: THREE.LineSegments;
+  private readonly crackTextures: THREE.CanvasTexture[];
+  private readonly crackMat: THREE.MeshBasicMaterial;
+  private readonly crackMesh: THREE.Mesh;
+  private crackKey = '';
+  private crackPulse = 0;
 
   // Local Minecraft avatar (visible in third-person mode 'V') + first-person held block
   private localAvatar: MinecraftAvatar;
@@ -383,6 +425,21 @@ export class VoxelEngine {
     this.targetBox.visible = false;
     this.targetBox.renderOrder = 2;
     this.scene.add(this.targetBox);
+
+    // Block breaking crack overlay (hand-made pixel cracks grow with each hit)
+    this.crackTextures = [0, 1, 2, 3].map((stage) => makeCrackTexture(stage));
+    this.crackMat = new THREE.MeshBasicMaterial({
+      map: this.crackTextures[0],
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.crackMesh = new THREE.Mesh(new THREE.BoxGeometry(1.004, 1.004, 1.004), this.crackMat);
+    this.crackMesh.visible = false;
+    this.crackMesh.renderOrder = 3;
+    this.scene.add(this.crackMesh);
 
     // Local Minecraft avatar for third-person view ('V')
     this.localAvatar = new MinecraftAvatar(initialIdentity?.playerId || 'local', this.localName, this.localClan);
@@ -1247,26 +1304,54 @@ export class VoxelEngine {
       this.flagSprites.delete(flag.key);
     }
     const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 96;
+    c.width = 512;
+    c.height = 200;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = flag.color || '#dc2626';
-    ctx.fillRect(0, 0, 256, 96);
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 8;
-    ctx.strokeRect(4, 4, 248, 88);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 34px "DM Sans", sans-serif';
+    // Wooden labeled board on the clan flag pole
+    ctx.fillStyle = '#3b2410';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, c.width - 10, c.height - 10);
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.fillRect(26, 102, 460, 4);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(flag.clanName || 'Klan', 128, 48);
+
+    const fitFont = (text: string, maxW: number, base: number) => {
+      let size = base;
+      ctx.font = `bold ${size}px "DM Sans", system-ui, sans-serif`;
+      while (size > 18 && ctx.measureText(text).width > maxW) {
+        size -= 2;
+        ctx.font = `bold ${size}px "DM Sans", system-ui, sans-serif`;
+      }
+    };
+
+    // Top line: owner username, e.g. "EV Sahibi Xaliq"
+    const ownerName = (flag.ownerName || '').trim();
+    const topLine = ownerName ? `EV Sahibi ${ownerName}` : 'EV Sahibi';
+    fitFont(topLine, 450, 46);
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+    ctx.strokeText(topLine, 256, 60);
+    ctx.fillStyle = '#facc15';
+    ctx.fillText(topLine, 256, 60);
+
+    // Bottom line: RED clan name
+    const clan = flag.clanName || 'KLAN';
+    fitFont(clan, 450, 54);
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+    ctx.strokeText(clan, 256, 148);
+    ctx.fillStyle = '#ff3838';
+    ctx.fillText(clan, 256, 148);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
     const sp = new THREE.Sprite(mat);
-    sp.scale.set(1.75, 0.66, 1);
-    sp.position.set(flag.wx + 0.9, flag.wy + 2.25, flag.wz + 0.5);
+    sp.scale.set(1.75, 0.68, 1);
+    sp.position.set(flag.wx + 0.98, flag.wy + 1.42, flag.wz + 0.5);
     this.scene.add(sp);
     this.flagSprites.set(flag.key, sp);
   }
@@ -1278,6 +1363,28 @@ export class VoxelEngine {
     sp.material.map?.dispose();
     sp.material.dispose();
     this.flagSprites.delete(key);
+  }
+
+  public getBlockIdAt(wx: number, wy: number, wz: number): number {
+    return this.world.getBlock(wx, wy, wz);
+  }
+
+  private showCrack(hit: { x: number; y: number; z: number }, stage: number): void {
+    const s = Math.max(0, Math.min(3, stage));
+    this.crackKey = `${hit.x},${hit.y},${hit.z}`;
+    if (this.crackMat.map !== this.crackTextures[s]) {
+      this.crackMat.map = this.crackTextures[s];
+      this.crackMat.needsUpdate = true;
+    }
+    this.crackMesh.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
+    this.crackMesh.visible = true;
+    this.crackPulse = 1;
+  }
+
+  private hideCrack(): void {
+    this.crackMesh.visible = false;
+    this.crackKey = '';
+    this.crackPulse = 0;
   }
 
   public breakTarget(): void {
@@ -1299,39 +1406,42 @@ export class VoxelEngine {
     const def = BLOCKS[hit.blockId];
     const hitKey = `${hit.x},${hit.y},${hit.z}`;
     const instantOwnerBreak = this.ownerMode && this.ownerOneHit;
+    const diamondSword = this.swordTier >= 3; // Best sword in the game breaks every block
     if (!instantOwnerBreak) {
       if (def?.unbreakable) {
         sfx.playPickaxeClink(false);
         return;
       }
 
-      // Locked door requires expensive Gold or Diamond Sword!
-      if (def?.requiresSwordTier && this.swordTier < def.requiresSwordTier) {
-        sfx.playLocked();
-        this.callbacks.onMineDenied?.('Kilitli qapını yalnız Qızıl / Almaz Qılınc qırır!');
-        return;
+      if (!diamondSword) {
+        // Strong door requires a strong sword!
+        if (def?.requiresSwordTier && this.swordTier < def.requiresSwordTier) {
+          sfx.playLocked();
+          this.callbacks.onMineDenied?.('Çelik qapını yalnız Almaz Qılınc qırır!');
+          return;
+        }
+
+        // Stone & Ores require Iron+ / Gold+ Pickaxe
+        if (def?.minPickaxeTier && this.pickaxeTier < def.minPickaxeTier) {
+          sfx.playPickaxeClink(false);
+          this.callbacks.onMineDenied?.(
+            def.minPickaxeTier >= 2
+              ? 'Qızıl mədəni üçün Qızıl və ya Almaz Kazma al!'
+              : 'Daş qırmaq üçün Marketdən Dəmir Kazma al!',
+          );
+          return;
+        }
       }
 
-      // Stone & Ores require Iron+ / Gold+ Pickaxe (cannot break with starter wood pickaxe!)
-      if (def?.minPickaxeTier && this.pickaxeTier < def.minPickaxeTier) {
-        sfx.playPickaxeClink(false);
-        this.callbacks.onMineDenied?.(
-          def.minPickaxeTier >= 2
-            ? 'Qızıl mədəni üçün Qızıl və ya Almaz Kazma al!'
-            : 'Daş qırmaq üçün Marketdən Dəmir Kazma al!',
-        );
-        return;
-      }
-
-      // Multi-hit hardness (Minecraft-like mining feel!)
-      const baseHard = def?.hardness ?? 1;
-      const speedBonus = def?.minPickaxeTier ? this.pickaxeTier : def?.requiresSwordTier ? Math.max(0, this.swordTier - 1) : 0;
-      const needed = Math.max(1, baseHard - speedBonus);
+      // Multi-hit hardness: dirt/wood = 1 hit, stone = 2 hits, hard blocks = 3 hits
+      const needed = Math.max(1, def?.hardness ?? 1);
       if (needed > 1) {
         const prevHits = (this.mineHits.get(hitKey) ?? 0) + 1;
         if (prevHits < needed) {
           this.mineHits.set(hitKey, prevHits);
-          sfx.playBreak();
+          const stage = Math.min(3, Math.floor((prevHits / needed) * 4));
+          this.showCrack(hit, stage);
+          sfx.playBreak('stone');
           this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
           return;
         }
@@ -1340,6 +1450,7 @@ export class VoxelEngine {
     } else {
       this.mineHits.delete(hitKey);
     }
+    this.hideCrack();
 
     const prevId = hit.blockId;
     const dirty = this.world.setBlock(hit.x, hit.y, hit.z, BLOCK_ID.AIR);
@@ -1357,6 +1468,7 @@ export class VoxelEngine {
       if (prevId === BLOCK_ID.SIGN) this.removeSignSprite(hitKey);
       if (prevId === BLOCK_ID.CLAN_FLAG) this.removeFlagSprite(hitKey);
 
+      this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
       this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
       for (const k of dirty) this.enqueueDirtyImmediate(k);
       this.flushDirtyQueue(dirty.length);
@@ -1387,6 +1499,12 @@ export class VoxelEngine {
     }
     if (hit.blockId === BLOCK_ID.SIGN) {
       this.callbacks.onEditSign?.(hit.x, hit.y, hit.z);
+      return;
+    }
+
+    if (this.callbacks.canPlaceBlock && !this.callbacks.canPlaceBlock(this.selectedBlock)) {
+      sfx.playLocked();
+      this.callbacks.onMineDenied?.('Bu blok pulla alınır — Marketdən almaq lazımdır!');
       return;
     }
 
@@ -2189,6 +2307,14 @@ export class VoxelEngine {
       this.targetBox.visible = false;
     }
 
+    // Breaking crack overlay pulse and cleanup when the target changes
+    if (this.crackMesh.visible) {
+      if (this.crackPulse > 0) this.crackPulse = Math.max(0, this.crackPulse - dt * 7);
+      this.crackMesh.scale.setScalar(1.01 + this.crackPulse * 0.07);
+      const keyNow = this.currentTarget ? `${this.currentTarget.x},${this.currentTarget.y},${this.currentTarget.z}` : '';
+      if (keyNow !== this.crackKey) this.hideCrack();
+    }
+
     this.updateChunkVisibility();
 
     this.lightUpdateTimer += dt;
@@ -2325,6 +2451,9 @@ export class VoxelEngine {
     this.emissiveMat.dispose();
     this.targetBox.geometry.dispose();
     (this.targetBox.material as THREE.Material).dispose();
+    this.crackMesh.geometry.dispose();
+    this.crackMat.dispose();
+    for (const t of this.crackTextures) t.dispose();
     this.particleGeo.dispose();
     for (const p of this.particlePool) (p.mesh.material as THREE.Material).dispose();
     this.envRT.dispose();

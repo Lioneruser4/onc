@@ -32,7 +32,7 @@ export const ITEMS: Record<ItemId, ItemMeta> = {
   gold: { id: 'gold', name: 'Qızıl', sellPrice: 12, maxStack: 99, color: '#facc15', emoji: 'Au' },
   clan_flag: { id: 'clan_flag', name: 'Klan Bayrağı', sellPrice: 0, maxStack: 16, color: '#ef4444', emoji: '🚩' },
   chest: { id: 'chest', name: 'Sandıq', sellPrice: 0, maxStack: 16, color: '#b47b34', emoji: '📦' },
-  locked_door: { id: 'locked_door', name: 'Kilitli Qapı', sellPrice: 0, maxStack: 16, color: '#64748b', emoji: '🔒' },
+  locked_door: { id: 'locked_door', name: 'Çelik Qapı', sellPrice: 0, maxStack: 16, color: '#64748b', emoji: '🔒' },
   sign: { id: 'sign', name: 'Tabela', sellPrice: 0, maxStack: 16, color: '#c79856', emoji: '🪧' },
   wheat: { id: 'wheat', name: 'Buğda', sellPrice: 6, maxStack: 99, color: '#d9b643', emoji: '🌾' },
   carrot: { id: 'carrot', name: 'Kök', sellPrice: 8, maxStack: 99, color: '#e8782a', emoji: '🥕' },
@@ -55,15 +55,12 @@ export interface ShopProduct {
 export const SHOP_CATALOG: ShopProduct[] = [
   { id: 'iron_pick', kind: 'pickaxe', tier: 1, name: 'Dəmir Kazma', desc: 'Daş və gümüş qırır', price: 85, color: '#cbd5e1' },
   { id: 'leather_armor', kind: 'armor', tier: 1, name: 'Dəri Zireh', desc: '-20% zərər azaldır', price: 110, color: '#a16207' },
-  { id: 'iron_sword', kind: 'sword', tier: 1, name: 'Dəmir Qılınc', desc: '20 zərbə gücü', price: 160, color: '#e2e8f0' },
   { id: 'gold_pick', kind: 'pickaxe', tier: 2, name: 'Qızıl Kazma', desc: 'Sürətli + qızıl mədəni', price: 320, color: '#facc15' },
   { id: 'iron_armor', kind: 'armor', tier: 2, name: 'Dəmir Zireh', desc: '-40% zərər azaldır', price: 360, color: '#94a3b8' },
-  { id: 'gold_sword', kind: 'sword', tier: 2, name: 'Qızıl Qılınc', desc: '32 güc • kilitli qapı qırır', price: 950, color: '#eab308' },
   { id: 'diamond_pick', kind: 'pickaxe', tier: 3, name: 'Almaz Kazma', desc: 'Ən sürətli qazma!', price: 850, color: '#38bdf8' },
   { id: 'diamond_armor', kind: 'armor', tier: 3, name: 'Almaz Zireh', desc: '-60% zərər azaldır', price: 1200, color: '#22d3ee' },
-  { id: 'diamond_sword', kind: 'sword', tier: 3, name: 'Almaz Qılınc', desc: '48 güc • qapını 3 zərbədə qırır', price: 2500, color: '#0ea5e9' },
-  { id: 'buy_chest', kind: 'item', itemId: 'chest', qty: 1, name: 'Sandıq (20 yer)', desc: 'Əşyaları qalıcı saxlayır', price: 40, color: '#b47b34' },
-  { id: 'buy_door', kind: 'item', itemId: 'locked_door', qty: 1, name: 'Kilitli Qapı', desc: 'Bahalı qılıncla qırılır', price: 65, color: '#64748b' },
+  { id: 'buy_chest', kind: 'item', itemId: 'chest', qty: 1, name: 'Möhkəm Sandıq (20 yer)', desc: 'Çox dözümlü • pulla alınır', price: 60, color: '#b47b34' },
+  { id: 'buy_door', kind: 'item', itemId: 'locked_door', qty: 1, name: 'Çelik Qapı', desc: 'Çox çətin qırılır • pulla alınır', price: 120, color: '#64748b' },
   { id: 'buy_sign', kind: 'item', itemId: 'sign', qty: 1, name: 'Tabela (Yazı)', desc: 'Girişə rəngli yazı qoy', price: 25, color: '#c79856' },
 ];
 
@@ -78,7 +75,7 @@ export interface PlayerEconomy {
 export const DEFAULT_ECONOMY: PlayerEconomy = {
   coins: 25, // Modest starter purse so progression feels earned
   pickaxeTier: 0, // Starter wood pickaxe (cannot break stone!)
-  swordTier: 0, // Starter wood axe (10 dmg)
+  swordTier: 3, // Everyone starts with the best diamond sword
   armorTier: 0,
   bag: {
     silver: 0,
@@ -113,6 +110,7 @@ export interface FlagRecord {
   clanName: string;
   color: string;
   ownerId: string;
+  ownerName?: string;
 }
 
 export type ChestSlots = Array<ItemStack | null>; // Always length 20
@@ -159,7 +157,7 @@ export function parseEconomy(raw: string | undefined | null): PlayerEconomy | nu
     return {
       coins: typeof coins === 'number' && Number.isFinite(coins) ? Math.max(0, Math.floor(coins)) : 50,
       pickaxeTier: Math.max(0, Math.min(3, Math.round(pick))) as ToolTier,
-      swordTier: Math.max(0, Math.min(3, Math.round(sword))) as ToolTier,
+      swordTier: 3,
       armorTier: Math.max(0, Math.min(3, Math.round(armor))) as ToolTier,
       bag: { ...DEFAULT_ECONOMY.bag, ...bagSrc },
     };

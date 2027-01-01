@@ -1,4 +1,4 @@
-import { Coins, Pickaxe, Shield, ShoppingBag, Sword, X } from 'lucide-react';
+import { Coins, Pickaxe, Shield, ShoppingBag, X } from 'lucide-react';
 import {
   ITEMS,
   SHOP_CATALOG,
@@ -70,7 +70,7 @@ export function MarketModal({ economy, onSell, onBuy, onClose }: MarketModalProp
 
         {/* Buy tools, swords, armor, items (cheap -> expensive) */}
         <div className="space-y-1.5 pt-1 border-t border-white/15">
-          <div className="text-[11px] font-semibold text-white/75">Alət, Qılınc &amp; Zireh (ucuzdan bahalıya):</div>
+          <div className="text-[11px] font-semibold text-white/75">Alət, Zireh &amp; Əşyalar (ucuzdan bahalıya):</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {SHOP_CATALOG.map((p) => {
               const owned =
@@ -78,7 +78,7 @@ export function MarketModal({ economy, onSell, onBuy, onClose }: MarketModalProp
                 (p.kind === 'sword' && economy.swordTier >= (p.tier ?? 0)) ||
                 (p.kind === 'armor' && economy.armorTier >= (p.tier ?? 0));
               const canAfford = economy.coins >= p.price;
-              const Icon = p.kind === 'pickaxe' ? Pickaxe : p.kind === 'sword' ? Sword : p.kind === 'armor' ? Shield : ShoppingBag;
+              const Icon = p.kind === 'pickaxe' ? Pickaxe : p.kind === 'armor' ? Shield : ShoppingBag;
 
               return (
                 <div key={p.id} className="flex items-center justify-between gap-2 rounded-lg bg-black/35 border border-white/10 p-2.5">

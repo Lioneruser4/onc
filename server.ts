@@ -103,7 +103,7 @@ async function startServer() {
   const players = new Map<string, PlayerState & { armorTier: number }>();
   const recentBlocks = new Map<string, number>();
   const signStore = new Map<string, { key: string; wx: number; wy: number; wz: number; text: string; size: string; color: string; bgColor: string; ownerId: string }>();
-  const flagStore = new Map<string, { key: string; wx: number; wy: number; wz: number; clanName: string; color: string; ownerId: string }>();
+  const flagStore = new Map<string, { key: string; wx: number; wy: number; wz: number; clanName: string; color: string; ownerId: string; ownerName: string }>();
   // Shared chests: every player can put items in and take items out (gold transfer)
   const chestStore = new Map<string, { key: string; slots: Array<{ itemId: string; qty: number } | null> }>();
   // Live clan requests (only owner can accept) and invites (only owner can send)
@@ -528,7 +528,7 @@ async function startServer() {
       io.emit('sign:updated', rec);
     });
 
-    socket.on('flag:set', (payload: { key: string; wx: number; wy: number; wz: number; clanName: string; color: string; ownerId: string }) => {
+    socket.on('flag:set', (payload: { key: string; wx: number; wy: number; wz: number; clanName: string; color: string; ownerId: string; ownerName?: string }) => {
       const key = sanitizeText(payload?.key, 40);
       if (!key) return;
       const rec = {
@@ -539,9 +539,17 @@ async function startServer() {
         clanName: sanitizeText(payload.clanName, 20),
         color: sanitizeText(payload.color, 16) || '#dc2626',
         ownerId: sanitizeText(payload.ownerId, 48),
+        ownerName: sanitizeText(payload?.ownerName, 32),
       };
       flagStore.set(key, rec);
       io.emit('flag:updated', rec);
+    });
+
+    socket.on('flag:remove', (payload: { key?: string }) => {
+      const key = sanitizeText(payload?.key, 40);
+      if (!key) return;
+      flagStore.delete(key);
+      io.emit('flag:removed', { key });
     });
 
     socket.on('raid:event', (payload: { victimId: string; kind: 'bed_destroyed' | 'house_damaged' }) => {

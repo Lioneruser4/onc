@@ -573,6 +573,7 @@ function VoxelGame() {
               clanName: profileRef.current.clanName || 'KLAN',
               color: '#dc2626',
               ownerId: identity.playerId,
+              ownerName: profileRef.current.name,
             };
             setFlags((prev) => {
               const next = { ...prev, [key]: rec };
@@ -585,6 +586,31 @@ function VoxelGame() {
               console.error('Cloud flag save failed.', err);
             });
             showToast(`🚩 ${rec.clanName} bayrağı qoyuldu`);
+          }
+          // Paid blocks: chest and steel door come from the market bag
+          if (nextId === BLOCK_ID.CHEST || nextId === BLOCK_ID.LOCKED_DOOR) {
+            const itemId: ItemId = nextId === BLOCK_ID.CHEST ? 'chest' : 'locked_door';
+            setEconomy((prev) => {
+              const next: PlayerEconomy = {
+                ...prev,
+                bag: { ...prev.bag, [itemId]: Math.max(0, (prev.bag[itemId] ?? 0) - 1) },
+              };
+              saveEconomy(next);
+              return next;
+            });
+          }
+          // Clan flag removed: clear the board, local cache and server record
+          if (prevId === BLOCK_ID.CLAN_FLAG && nextId === BLOCK_ID.AIR) {
+            const key = `${wx},${wy},${wz}`;
+            setFlags((prev) => {
+              if (!(key in prev)) return prev;
+              const next = { ...prev };
+              delete next[key];
+              saveLocalFlags(next);
+              return next;
+            });
+            engineRef.current?.removeFlagSprite(key);
+            socketRef.current?.emit('flag:remove', { key });
           }
           if (nextId === BLOCK_ID.AIR && prevId !== BLOCK_ID.AIR) {
             checkRaidAttribution(wx, wy, wz, prevId);
@@ -646,6 +672,12 @@ function VoxelGame() {
         },
         onMineDenied: (msg) => {
           showToast(msg);
+        },
+        canPlaceBlock: (blockId) => {
+          const bag = economyRef.current.bag;
+          if (blockId === BLOCK_ID.CHEST) return (bag.chest ?? 0) > 0;
+          if (blockId === BLOCK_ID.LOCKED_DOOR) return (bag.locked_door ?? 0) > 0;
+          return true;
         },
       },
       { playerId: identity.playerId, name: identity.name, clanName: '' },
@@ -811,6 +843,8 @@ function VoxelGame() {
           setFlags((prev) => {
             const next = { ...prev };
             for (const f of data.flags || []) {
+              // Skip ghost flags whose block no longer exists in the world
+              if (engine.getBlockIdAt(f.wx, f.wy, f.wz) !== BLOCK_ID.CLAN_FLAG) continue;
               next[f.key] = f;
               engine.upsertFlagSprite(f);
             }
@@ -962,7 +996,26 @@ function VoxelGame() {
         const key = `${b.wx},${b.wy},${b.wz}`;
         engine.removeSignSprite(key);
         engine.removeFlagSprite(key);
+        setFlags((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          saveLocalFlags(next);
+          return next;
+        });
       }
+    });
+
+    socket.on('flag:removed', (d: { key?: string }) => {
+      if (!d?.key) return;
+      engine.removeFlagSprite(d.key);
+      setFlags((prev) => {
+        if (!(d.key! in prev)) return prev;
+        const next = { ...prev };
+        delete next[d.key!];
+        saveLocalFlags(next);
+        return next;
+      });
     });
 
     socket.on('sign:updated', (s: SignRecord) => {
@@ -1211,9 +1264,12 @@ function VoxelGame() {
         const sharedFlags: Record<string, FlagRecord> = {};
         for (const [key, value] of Object.entries(worldObjs.flags)) {
           const rec = value as FlagRecord;
-          if (rec && rec.clanName) {
+          // Skip ghost flags whose block no longer exists in the world
+          if (rec && rec.clanName && engine.getBlockIdAt(rec.wx, rec.wy, rec.wz) === BLOCK_ID.CLAN_FLAG) {
             sharedFlags[key] = rec;
             engine.upsertFlagSprite(rec);
+          } else {
+            engine.removeFlagSprite(key);
           }
         }
         setFlags(sharedFlags);
@@ -2228,18 +2284,32 @@ function VoxelGame() {
           </div>
 
           {clanName && (
-            <div className="self-start rounded-md border border-red-500/35 bg-[#12161c]/85 px-2 py-0.5 text-[10px] font-bold tracking-wide text-red-400">
+            <div className="self-start rounded-md border border-red-500/35 bg-[#12161c]/70 px-2 py-0.5 text-[10px] font-bold tracking-wide text-red-400">
               {clanName}
             </div>
           )}
+          {/* HP bar sits under the clan name, slightly transparent */}
+          <div className="self-start flex items-center gap-1.5 rounded-md border border-white/15 bg-[#20252d]/65 px-2 py-0.5">
+            <Heart className="h-3 w-3 text-red-500 fill-red-500 shrink-0" />
+            <div className="w-28 h-1.5 rounded-full bg-white/20 overflow-hidden">
+              <div
+                className="h-full transition-all duration-150 rounded-full"
+                style={{
+                  width: `${hp}%`,
+                  background: hp > 50 ? '#22c55e' : hp > 25 ? '#eab308' : '#ef4444',
+                }}
+              />
+            </div>
+            <span className="font-mono-hud text-[9px] font-bold text-white/90 w-9 text-right">{hp}/100</span>
+          </div>
         </div>
       )}
 
-      {/* Top-Right Cohesive Grouped Toolbar (positioned safely below Telegram UI capsule) */}
+      {/* Top-Center Cohesive Grouped Toolbar (mic and buttons menu, safely below Telegram UI capsule) */}
       {!inLobby && (
         <div
           className="fixed z-20 flex items-center divide-x-2 divide-[#0b0e12] mc-toolbar overflow-hidden"
-          style={{ top: 'var(--tg-top-inset, 12px)', right: 'var(--tg-right-inset, 12px)' }}
+          style={{ top: 'var(--tg-top-inset, 12px)', left: '50%', transform: 'translateX(-50%)' }}
         >
           <button
             type="button"
@@ -2375,7 +2445,8 @@ function VoxelGame() {
             className="fixed z-30 flex flex-col gap-1 mc-panel p-1.5"
             style={{
               top: 'calc(var(--tg-top-inset, 12px) + 44px)',
-              right: 'var(--tg-right-inset, 12px)',
+              left: '50%',
+              transform: 'translateX(-50%)',
             }}
           >
             <button
@@ -2498,28 +2569,6 @@ function VoxelGame() {
         </div>
       )}
 
-      {/* 100 HP Bar at the top center */}
-      {!inLobby && (
-        <div
-          className="pointer-events-none fixed left-1/2 z-20 -translate-x-1/2"
-          style={{ top: 'var(--tg-top-inset, 12px)' }}
-        >
-          <div className="flex items-center gap-1.5 rounded-lg bg-[#20252d] border-2 border-[#0b0e12] px-2.5 py-1 shadow-[inset_0_2px_0_rgba(255,255,255,0.12),inset_0_-2px_0_rgba(0,0,0,0.45)]">
-            <Heart className="h-3.5 w-3.5 text-red-500 fill-red-500 shrink-0" />
-            <div className="w-24 sm:w-36 h-2 rounded-full bg-white/15 overflow-hidden">
-              <div
-                className="h-full transition-all duration-150 rounded-full"
-                style={{
-                  width: `${hp}%`,
-                  background: hp > 50 ? '#22c55e' : hp > 25 ? '#eab308' : '#ef4444',
-                }}
-              />
-            </div>
-            <span className="font-mono-hud text-[10px] font-bold text-white/95 w-10 text-right">{hp}/100</span>
-          </div>
-        </div>
-      )}
-
       {/* Customizable Mobile Controls (stays visible in BOTH portrait AND landscape on touch devices!) */}
       {!inLobby && !anyModal && (editingHud || isTouch) && (
         <TouchPad
@@ -2542,7 +2591,7 @@ function VoxelGame() {
           className="fixed inset-x-0 z-20 flex justify-center px-2"
           style={{ bottom: 'var(--tg-bottom-inset, 10px)' }}
         >
-          <div className="flex items-center gap-1 rounded-lg bg-[#20252d] p-1 border-2 border-[#0b0e12] shadow-[inset_0_2px_0_rgba(255,255,255,0.1),inset_0_-2px_0_rgba(0,0,0,0.45),0_3px_0_#0b0e12]">
+          <div className="flex items-center gap-0.5 rounded-md bg-[#20252d] p-0.5 border-2 border-[#0b0e12] shadow-[inset_0_2px_0_rgba(255,255,255,0.1),inset_0_-2px_0_rgba(0,0,0,0.45),0_3px_0_#0b0e12]">
             {hotbar.map((blockId, idx) => {
               const def = BLOCKS[blockId];
               const isSelected = idx === activeSlot;
@@ -2555,17 +2604,17 @@ function VoxelGame() {
                     if (def) showToast(def.name);
                   }}
                   title={def?.name}
-                  className={`relative flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-md transition-transform cursor-pointer ${
+                  className={`relative flex h-7 w-10 sm:h-8 sm:w-11 items-center justify-center rounded-md transition-transform cursor-pointer ${
                     isSelected ? 'mc-slot-active scale-105' : 'mc-slot hover:border-white/40'
                   }`}
                 >
                   <img
                     src={atlas.icons[blockId]}
                     alt={def?.name ?? ''}
-                    className="h-7 w-7 sm:h-8 sm:w-8 pixelated pointer-events-none"
+                    className="h-5 w-5 sm:h-5 sm:w-6 pixelated pointer-events-none"
                     draggable={false}
                   />
-                  <span className="absolute left-1 top-0.5 text-[9px] font-mono-hud text-white/60">{idx + 1}</span>
+                  <span className="absolute left-0.5 top-0 text-[8px] font-mono-hud text-white/60">{idx + 1}</span>
                 </button>
               );
             })}
@@ -2574,10 +2623,10 @@ function VoxelGame() {
               type="button"
               onClick={() => openModalExclusive('catalog')}
               title="Bütün bloklar"
-              className="relative flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-md transition-transform cursor-pointer mc-slot hover:border-white/40"
+              className="relative flex h-7 w-10 sm:h-8 sm:w-11 items-center justify-center rounded-md transition-transform cursor-pointer mc-slot hover:border-white/40"
             >
-              <Grid2x2 className="h-6 w-6 text-yellow-300 pointer-events-none" />
-              <span className="absolute left-1 top-0.5 text-[9px] font-mono-hud text-white/60">6</span>
+              <Grid2x2 className="h-4 w-4 text-yellow-300 pointer-events-none" />
+              <span className="absolute left-0.5 top-0 text-[8px] font-mono-hud text-white/60">6</span>
             </button>
           </div>
         </div>
