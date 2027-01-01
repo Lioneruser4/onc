@@ -36,7 +36,9 @@ import { testConnection } from './firebase/config';
 import { applyScreenRotation, screenDeltaToGame } from './game/screen';
 import { installTouchGuards } from './game/touchGuard';
 import {
+  clearPlayerClan,
   createPermanentClan,
+  deleteClanById,
   loadAllClans,
   loadAllPlayerBeds,
   loadAllWorldObjects,
@@ -1098,6 +1100,27 @@ function VoxelGame() {
       setInLobby(true);
     });
 
+    socket.on('clan:kicked', (d: { reason?: string }) => {
+      const hadClanId = profileRef.current.clanId;
+      setClanId('');
+      setClanName('');
+      profileRef.current = { ...profileRef.current, clanId: '', clanName: '' };
+      void savePlayerProfile({
+        playerId: identity.playerId,
+        name: profileRef.current.name,
+        clanId: '',
+        clanName: '',
+        skin: profileRef.current.skin,
+        hasBed: homeBedRef.current.hasBed,
+        bedX: homeBedRef.current.x,
+        bedY: homeBedRef.current.y,
+        bedZ: homeBedRef.current.z,
+      });
+      if (hadClanId) void updateClanMemberCount(hadClanId, -1).catch(() => {});
+      void loadAllClans().then(setClans).catch(() => {});
+      showToast(d?.reason || 'Admin səni klandan çıxardı.');
+    });
+
     socket.on(
       'player:hit_confirm',
       (d: { targetName: string; targetHp: number; targetSocketId?: string; dirX?: number; dirZ?: number }) => {
@@ -1567,13 +1590,14 @@ function VoxelGame() {
   };
 
   const handleApproveRequest = async (req: ClanRequestItem) => {
-    if (!clanId) return;
-    await updateClanMemberCount(clanId, 1).catch(() => {});
+    const targetClanId = req.clanId || clanId;
+    if (!targetClanId) return;
+    await updateClanMemberCount(targetClanId, 1).catch(() => {});
     socketRef.current?.emit('clan:request_response', {
       targetPlayerId: req.playerId,
       accepted: true,
-      clanId,
-      clanName,
+      clanId: targetClanId,
+      clanName: req.clanName || clanName,
     });
     setClanRequests((prev) => prev.filter((r) => r.playerId !== req.playerId));
     setClans(await loadAllClans().catch(() => clans));
@@ -1584,8 +1608,8 @@ function VoxelGame() {
     socketRef.current?.emit('clan:request_response', {
       targetPlayerId: req.playerId,
       accepted: false,
-      clanId,
-      clanName,
+      clanId: req.clanId || clanId,
+      clanName: req.clanName || clanName,
     });
     setClanRequests((prev) => prev.filter((r) => r.playerId !== req.playerId));
   };
@@ -1637,7 +1661,14 @@ function VoxelGame() {
   const handleLeaveClan = async () => {
     setClanRequests((prev) => prev.filter((r) => r.clanId !== clanId));
     if (!clanId) return;
-    await updateClanMemberCount(clanId, -1).catch(() => {});
+    const myClan = clans.find((c) => c.clanId === clanId);
+    const iAmOwner = Boolean(myClan && myClan.ownerId === identity.playerId);
+    if (iAmOwner) {
+      // Owner leaves: the clan closes right away
+      await deleteClanById(clanId).catch(() => {});
+    } else {
+      await updateClanMemberCount(clanId, -1).catch(() => {});
+    }
     setClanId('');
     setClanName('');
     await savePlayerProfile({
@@ -1652,8 +1683,41 @@ function VoxelGame() {
       bedZ: homeBed.z,
     });
     socketRef.current?.emit('player:meta', { clanName: '' });
-    setClans(await loadAllClans());
-    showToast('Klandan çıxdın (klan Firebase-də qalır)');
+    setClans(await loadAllClans().catch(() => clans));
+    showToast(iAmOwner ? '🚫 Klan bağlandı' : 'Klandan çıxdın');
+  };
+
+  // Admin: close any clan right away
+  const handleDeleteClan = async (clan: ClanRecord) => {
+    await deleteClanById(clan.clanId).catch(() => {});
+    if (clanId === clan.clanId) {
+      setClanId('');
+      setClanName('');
+      await savePlayerProfile({
+        playerId: identity.playerId,
+        name: playerName,
+        clanId: '',
+        clanName: '',
+        skin: profileRef.current.skin,
+        hasBed: homeBed.hasBed,
+        bedX: homeBed.x,
+        bedY: homeBed.y,
+        bedZ: homeBed.z,
+      });
+      socketRef.current?.emit('player:meta', { clanName: '' });
+    }
+    setClans(await loadAllClans().catch(() => clans.filter((c) => c.clanId !== clan.clanId)));
+    showToast(`🚫 ${clan.name} klanı bağlandı`);
+  };
+
+  // Admin: remove any online player from their clan
+  const handleKickFromClan = async (player: OnlinePlayerItem) => {
+    const targetClan = clans.find((c) => c.name === player.clanName);
+    socketRef.current?.emit('owner:clan_kick', { targetPlayerId: player.playerId });
+    if (targetClan) await updateClanMemberCount(targetClan.clanId, -1).catch(() => {});
+    await clearPlayerClan(player.playerId).catch(() => {});
+    setClans(await loadAllClans().catch(() => clans));
+    showToast(`${player.name} klandan çıxarıldı`);
   };
 
   const handleSaveName = async () => {
@@ -2614,6 +2678,7 @@ function VoxelGame() {
           currentClanId={clanId}
           currentClanName={clanName}
           currentPlayerId={identity.playerId}
+          isAdmin={isOwner}
           clans={clans}
           requests={clanRequests}
           onlinePlayers={onlinePlayers}
@@ -2625,6 +2690,8 @@ function VoxelGame() {
           onApproveRequest={handleApproveRequest}
           onRejectRequest={handleRejectRequest}
           onInvitePlayer={handleInvitePlayer}
+          onDeleteClan={handleDeleteClan}
+          onKickFromClan={handleKickFromClan}
         />
       )}
 

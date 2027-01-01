@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -398,7 +399,41 @@ export async function updateClanMemberCount(clanId: string, delta: number): Prom
     const snap = await getDoc(ref);
     if (!snap.exists()) return;
     const next = Math.max(0, Number(snap.data().memberCount || 0) + delta);
+    if (next <= 0) {
+      // No members left: the clan disappears
+      await deleteDoc(ref);
+      return;
+    }
     await updateDoc(ref, { memberCount: next });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// Close a clan directly (owner or admin)
+export async function deleteClanById(clanId: string): Promise<void> {
+  if (!clanId) return;
+  const path = `clans/${clanId}`;
+  try {
+    await deleteDoc(doc(db, 'clans', clanId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// Remove a player from their clan (admin action)
+export async function clearPlayerClan(playerId: string): Promise<void> {
+  if (!playerId) return;
+  const path = `players/${playerId}`;
+  try {
+    const ref = doc(db, 'players', playerId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      clanId: '',
+      clanName: '',
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }

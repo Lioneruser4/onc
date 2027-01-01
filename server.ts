@@ -322,7 +322,7 @@ async function startServer() {
       if (now - victim.lastHitAt < 260) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
       // Attack reach halved for normal players (was 6.5); the verified owner keeps a longer reach
-      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 22.0 : 3.25;
+      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 11.0 : 1.65;
       if (dist > maxAttackDist) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));
@@ -398,6 +398,20 @@ async function startServer() {
     });
 
     // Owner-only administrative actions (strictly verified by Telegram playerId)
+    socket.on('owner:clan_kick', (payload: { targetPlayerId?: string }) => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      const targetPlayerId = sanitizeText(payload?.targetPlayerId, 48);
+      if (!targetPlayerId || targetPlayerId === OWNER_PLAYER_ID) return;
+      players.forEach((pl, sid) => {
+        if (pl.playerId === targetPlayerId && pl.clanName) {
+          pl.clanName = '';
+          io.to(sid).emit('clan:kicked', { reason: 'Admin səni klandan çıxardı.' });
+          io.emit('player:updated', pl);
+        }
+      });
+    });
+
     socket.on('owner:god_mode', (payload: { enabled?: boolean }) => {
       const p = players.get(socket.id);
       if (!p || p.playerId !== OWNER_PLAYER_ID) return;
@@ -582,6 +596,10 @@ async function startServer() {
       const req = { playerId: p.playerId, playerName: p.name, clanId, clanName, ownerId };
       clanRequests.set(p.playerId, req);
       sendToPlayerId(ownerId, 'clan:request', req);
+      // Admin (owner) sees every join request and can answer it too
+      if (ownerId !== OWNER_PLAYER_ID && p.playerId !== OWNER_PLAYER_ID) {
+        sendToPlayerId(OWNER_PLAYER_ID, 'clan:request', req);
+      }
     });
 
     // Only the clan owner can invite online players
@@ -603,7 +621,7 @@ async function startServer() {
       if (!p) return;
       const targetPlayerId = sanitizeText(payload?.targetPlayerId, 48);
       const req = clanRequests.get(targetPlayerId);
-      if (!targetPlayerId || !req || req.ownerId !== p.playerId) return;
+      if (!targetPlayerId || !req || (req.ownerId !== p.playerId && p.playerId !== OWNER_PLAYER_ID)) return;
       clanRequests.delete(targetPlayerId);
       sendToPlayerId(targetPlayerId, 'clan:request_result', {
         accepted: Boolean(payload?.accepted),

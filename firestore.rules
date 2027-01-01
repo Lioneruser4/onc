@@ -110,7 +110,7 @@ service cloud.firestore {
       }
     }
 
-    // Permanent clans — never deleted
+    // Clans disappear when they have no members or are closed by the owner/admin
     match /clans/{clanId} {
       allow get, list: if true;
       allow create: if isValidId(clanId)
@@ -124,7 +124,7 @@ service cloud.firestore {
         && incoming().ownerName == existing().ownerName
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['memberCount']);
-      allow delete: if false;
+      allow delete: if isValidId(clanId);
     }
 
     // Shared sparse world chunks (minimum storage — only placed/broken block deltas)

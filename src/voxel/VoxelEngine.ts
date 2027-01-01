@@ -143,7 +143,7 @@ const GRAVITY = 26;
 const JUMP_VEL = 9.0;
 const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
-const REACH_DISTANCE = 3.75;
+const REACH_DISTANCE = 1.9;
 const CHUNK_CULL_PAD = 14;
 const MAX_VISIBLE_AVATARS = 20;
 
@@ -888,7 +888,7 @@ export class VoxelEngine {
     let nz = 0;
     let dist = 0;
 
-    const maxReach = this.ownerMode ? 6.5 : REACH_DISTANCE;
+    const maxReach = this.ownerMode ? 3.25 : REACH_DISTANCE;
     for (let i = 0; i < 64 && dist <= maxReach; i++) {
       const id = this.world.getBlock(x, y, z);
       if (id !== BLOCK_ID.AIR) {
@@ -1098,7 +1098,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = this.ownerMode ? 22.0 : 2.2;
+    let bestDist = this.ownerMode ? 11.0 : 1.1;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {

@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
-import { Check, Search, Shield, UserPlus, Users, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Check, Search, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import type { ClanRecord } from '../firebase/worldStore';
+import { screenDeltaToGame } from '../game/screen';
 
 export interface ClanRequestItem {
   playerId: string;
@@ -21,6 +22,7 @@ interface ClanModalProps {
   currentClanName: string;
   currentClanId: string;
   currentPlayerId: string;
+  isAdmin: boolean;
   clans: ClanRecord[];
   requests: ClanRequestItem[];
   onlinePlayers: OnlinePlayerItem[];
@@ -32,12 +34,15 @@ interface ClanModalProps {
   onApproveRequest: (req: ClanRequestItem) => Promise<void>;
   onRejectRequest: (req: ClanRequestItem) => void;
   onInvitePlayer: (player: OnlinePlayerItem) => void;
+  onDeleteClan: (clan: ClanRecord) => Promise<void>;
+  onKickFromClan: (player: OnlinePlayerItem) => Promise<void>;
 }
 
 export function ClanModal({
   currentClanName,
   currentClanId,
   currentPlayerId,
+  isAdmin,
   clans,
   requests,
   onlinePlayers,
@@ -49,14 +54,18 @@ export function ClanModal({
   onApproveRequest,
   onRejectRequest,
   onInvitePlayer,
+  onDeleteClan,
+  onKickFromClan,
 }: ClanModalProps) {
   const [nameInput, setNameInput] = useState('');
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const touchRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
   const myClan = clans.find((c) => c.clanId === currentClanId);
   const isOwner = Boolean(myClan && myClan.ownerId === currentPlayerId);
+  const canManage = isOwner || isAdmin;
 
   // Top 10 biggest clans, with search
   const visibleClans = useMemo(() => {
@@ -73,6 +82,11 @@ export function ClanModal({
         (p) => p.playerId !== currentPlayerId && p.clanName !== currentClanName,
       ),
     [onlinePlayers, currentPlayerId, currentClanName],
+  );
+
+  const clanPlayersOnline = useMemo(
+    () => onlinePlayers.filter((p) => p.clanName && p.playerId !== currentPlayerId),
+    [onlinePlayers, currentPlayerId],
   );
 
   const handleCreate = async () => {
@@ -96,8 +110,30 @@ export function ClanModal({
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
       <div
-        className="mc-panel w-full max-w-md rounded-xl p-5 space-y-4 text-white max-h-[90dvh] overflow-y-auto"
+        className="mc-panel modal-scroll w-full max-w-md rounded-xl p-5 space-y-4 text-white max-h-[90dvh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => {
+          const touch = e.changedTouches[0];
+          if (touch) touchRef.current = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+        }}
+        onTouchMove={(e) => {
+          const st = touchRef.current;
+          if (!st) return;
+          for (let i = 0; i < e.changedTouches.length; i++) {
+            const touch = e.changedTouches[i];
+            if (touch.identifier !== st.id) continue;
+            const rawDx = touch.clientX - st.x;
+            const rawDy = touch.clientY - st.y;
+            st.x = touch.clientX;
+            st.y = touch.clientY;
+            const local = screenDeltaToGame(rawDx, rawDy);
+            e.currentTarget.scrollTop -= local.y;
+            break;
+          }
+        }}
+        onTouchEnd={() => {
+          touchRef.current = null;
+        }}
       >
         <div className="flex items-center justify-between border-b border-white/15 pb-3">
           <div className="flex items-center gap-2">
@@ -111,20 +147,32 @@ export function ClanModal({
 
         {currentClanName ? (
           <div className="rounded-lg bg-red-500/15 border border-red-400/40 p-3 flex items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <div className="text-[11px] text-white/65">
-                Sizin Klanınız {isOwner ? '• Sahib' : ''}
+                Sizin Klanınız {isAdmin ? '• Admin' : isOwner ? '• Sahib' : ''}
               </div>
-              <div className="font-bold text-red-400 text-base">{currentClanName}</div>
+              <div className="font-bold text-red-400 text-base truncate">{currentClanName}</div>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void onLeaveClan()}
-              className="mc-btn px-3 py-1.5 rounded-lg text-xs font-semibold text-white/85 cursor-pointer"
-            >
-              Çıx
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isAdmin && myClan && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onDeleteClan(myClan)}
+                  className="rounded-lg bg-red-700 hover:bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                >
+                  Klanı bağla
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onLeaveClan()}
+                className="mc-btn px-3 py-1.5 rounded-lg text-xs font-semibold text-white/85 cursor-pointer"
+              >
+                Çıx
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-2">
@@ -153,13 +201,16 @@ export function ClanModal({
           </div>
         )}
 
-        {/* Owner: pending join requests */}
-        {isOwner && requests.length > 0 && (
+        {/* Owner / Admin: pending join requests */}
+        {canManage && requests.length > 0 && (
           <div className="space-y-1.5 rounded-lg bg-emerald-500/10 border border-emerald-400/30 p-2.5">
             <div className="text-xs font-semibold text-emerald-300">Qoşulma İstəkləri ({requests.length})</div>
             {requests.map((r) => (
               <div key={r.playerId} className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-1.5">
-                <span className="text-xs font-semibold text-white truncate">{r.playerName}</span>
+                <span className="text-xs font-semibold text-white truncate">
+                  {r.playerName}
+                  {isAdmin && r.clanName && <span className="text-red-400 font-normal ml-1">→ {r.clanName}</span>}
+                </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
@@ -181,8 +232,8 @@ export function ClanModal({
           </div>
         )}
 
-        {/* Owner: invite online players */}
-        {isOwner && (
+        {/* Owner / Admin: invite online players */}
+        {canManage && (
           <div className="space-y-1.5 rounded-lg bg-sky-500/10 border border-sky-400/30 p-2.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-300">
               <UserPlus className="h-3.5 w-3.5" /> Oyuncu Dəvət Et ({invitablePlayers.length})
@@ -197,17 +248,54 @@ export function ClanModal({
                       {p.clanName && <span className="text-red-400 mr-1">{p.clanName}</span>}
                       {p.name}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => onInvitePlayer(p)}
-                      className="rounded-md bg-sky-600 hover:bg-sky-500 px-2 py-1 text-[11px] font-bold text-white cursor-pointer shrink-0"
-                    >
-                      Dəvət
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onInvitePlayer(p)}
+                        className="rounded-md bg-sky-600 hover:bg-sky-500 px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
+                      >
+                        Dəvət
+                      </button>
+                      {isAdmin && p.clanName && (
+                        <button
+                          type="button"
+                          onClick={() => void onKickFromClan(p)}
+                          className="flex items-center gap-1 rounded-md bg-red-700 hover:bg-red-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
+                        >
+                          <UserMinus className="h-3 w-3" /> Klandan at
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* Admin: kick online players from their clans */}
+        {isAdmin && clanPlayersOnline.length > 0 && (
+          <div className="space-y-1.5 rounded-lg bg-amber-500/10 border border-amber-400/30 p-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+              <UserMinus className="h-3.5 w-3.5" /> Admin — Klandan at ({clanPlayersOnline.length})
+            </div>
+            <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
+              {clanPlayersOnline.map((p) => (
+                <div key={`kick-${p.socketId}`} className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-1.5">
+                  <span className="text-xs text-white truncate">
+                    <span className="text-red-400 mr-1">{p.clanName}</span>
+                    {p.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void onKickFromClan(p)}
+                    className="flex items-center gap-1 rounded-md bg-red-700 hover:bg-red-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer shrink-0"
+                  >
+                    <UserMinus className="h-3 w-3" /> At
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -237,7 +325,7 @@ export function ClanModal({
                 return (
                   <div
                     key={c.clanId}
-                    className="flex items-center justify-between rounded-lg bg-white/5 border border-white/10 px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-lg bg-white/5 border border-white/10 px-3 py-2"
                   >
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-red-400 truncate">
@@ -248,30 +336,42 @@ export function ClanModal({
                         Sahibi: {c.ownerName} • {c.memberCount} üzv
                       </div>
                     </div>
-                    {!isMine && !currentClanId ? (
-                      c.ownerId === currentPlayerId ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isMine && !currentClanId ? (
+                        c.ownerId === currentPlayerId ? (
+                          <button
+                            type="button"
+                            onClick={() => onApplyClan(c)}
+                            className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shrink-0 cursor-pointer"
+                          >
+                            Klana gir
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={applied}
+                            onClick={() => onApplyClan(c)}
+                            className={`mc-btn rounded-lg px-3 py-1.5 text-xs font-semibold text-white shrink-0 ${
+                              applied ? 'opacity-60 cursor-default' : 'cursor-pointer'
+                            }`}
+                          >
+                            {applied ? 'İstək göndərildi' : 'İstək at'}
+                          </button>
+                        )
+                      ) : isMine ? (
+                        <span className="text-[11px] font-semibold text-emerald-300 shrink-0">Sizin klan</span>
+                      ) : null}
+                      {isAdmin && (
                         <button
                           type="button"
-                          onClick={() => onApplyClan(c)}
-                          className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shrink-0 cursor-pointer"
+                          onClick={() => void onDeleteClan(c)}
+                          title="Klanı bağla"
+                          className="flex h-7 w-7 items-center justify-center rounded-md bg-red-700 hover:bg-red-600 text-white cursor-pointer"
                         >
-                          Klana gir
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={applied}
-                          onClick={() => onApplyClan(c)}
-                          className={`mc-btn rounded-lg px-3 py-1.5 text-xs font-semibold text-white shrink-0 ${
-                            applied ? 'opacity-60 cursor-default' : 'cursor-pointer'
-                          }`}
-                        >
-                          {applied ? 'İstək göndərildi' : 'İstək at'}
-                        </button>
-                      )
-                    ) : isMine ? (
-                      <span className="text-[11px] font-semibold text-emerald-300 shrink-0">Sizin klan</span>
-                    ) : null}
+                      )}
+                    </div>
                   </div>
                 );
               })
