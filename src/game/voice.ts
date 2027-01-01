@@ -1,0 +1,260 @@
+import type { Socket } from 'socket.io-client';
+
+interface PeerAudioNode {
+  pc: RTCPeerConnection;
+  source: MediaStreamAudioSourceNode | null;
+  filter: BiquadFilterNode | null;
+  gain: GainNode | null;
+  audioEl: HTMLAudioElement;
+}
+
+export interface RemoteSpeakerInfo {
+  socketId: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+const ICE_CONFIG: RTCConfiguration = {
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }],
+};
+
+const FULL_VOL_DIST = 5.5;
+const MAX_HEAR_DIST = 24.0;
+
+export class ProximityVoiceManager {
+  private socket: Socket | null = null;
+  private localStream: MediaStream | null = null;
+  private audioCtx: AudioContext | null = null;
+  private peers = new Map<string, PeerAudioNode>();
+  private enabled = false;
+  private muted = true;
+
+  public attachSocket(socket: Socket): void {
+    this.socket = socket;
+    socket.on('voice:signal', (payload: { fromSocketId: string; data: unknown }) => {
+      void this.handleSignal(payload.fromSocketId, payload.data as Record<string, unknown>);
+    });
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public async toggleMic(): Promise<boolean> {
+    if (!this.enabled) {
+      const ok = await this.enable();
+      if (!ok) return false;
+      this.muted = false;
+      return true;
+    }
+    this.muted = !this.muted;
+    this.localStream?.getAudioTracks().forEach((t) => {
+      t.enabled = !this.muted;
+    });
+    return !this.muted;
+  }
+
+  private async enable(): Promise<boolean> {
+    try {
+      this.localStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      this.audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+      if (this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume();
+      }
+      this.enabled = true;
+      this.muted = false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private ensurePeer(targetSocketId: string): PeerAudioNode {
+    const existing = this.peers.get(targetSocketId);
+    if (existing) return existing;
+
+    const pc = new RTCPeerConnection(ICE_CONFIG);
+    const audioEl = document.createElement('audio');
+    audioEl.autoplay = true;
+    audioEl.setAttribute('playsinline', 'true');
+    audioEl.muted = false;
+
+    const node: PeerAudioNode = {
+      pc,
+      source: null,
+      filter: null,
+      gain: null,
+      audioEl,
+    };
+
+    if (this.localStream) {
+      this.localStream.getTracks().forEach((track) => pc.addTrack(track, this.localStream!));
+    }
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate && this.socket) {
+        this.socket.emit('voice:signal', {
+          targetSocketId,
+          data: { candidate: e.candidate },
+        });
+      }
+    };
+
+    pc.ontrack = (e) => {
+      const stream = e.streams[0];
+      if (!stream) return;
+      audioEl.srcObject = stream;
+      if (this.audioCtx) {
+        try {
+          if (this.audioCtx.state === 'suspended') void this.audioCtx.resume();
+          const source = this.audioCtx.createMediaStreamSource(stream);
+          const filter = this.audioCtx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.value = 18000;
+          filter.Q.value = 0.7;
+
+          const gain = this.audioCtx.createGain();
+          gain.gain.value = 0;
+
+          source.connect(filter);
+          filter.connect(gain);
+          gain.connect(this.audioCtx.destination);
+          audioEl.volume = 0; // Routed exclusively through Web Audio filter+gain pipeline
+
+          node.source = source;
+          node.filter = filter;
+          node.gain = gain;
+        } catch {
+          audioEl.volume = 0.6;
+        }
+      }
+    };
+
+    this.peers.set(targetSocketId, node);
+    return node;
+  }
+
+  public async connectToPeer(targetSocketId: string): Promise<void> {
+    if (!this.enabled || !this.socket || this.peers.has(targetSocketId)) return;
+    const node = this.ensurePeer(targetSocketId);
+    try {
+      const offer = await node.pc.createOffer();
+      await node.pc.setLocalDescription(offer);
+      this.socket.emit('voice:signal', {
+        targetSocketId,
+        data: { sdp: node.pc.localDescription },
+      });
+    } catch {
+      // Ignore transient signaling errors
+    }
+  }
+
+  private async handleSignal(fromSocketId: string, data: Record<string, unknown>): Promise<void> {
+    if (!data) return;
+    if (!this.audioCtx) {
+      try {
+        this.audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+      } catch {
+        // Ignore
+      }
+    }
+    const node = this.ensurePeer(fromSocketId);
+    try {
+      if (data.sdp) {
+        const sdp = data.sdp as RTCSessionDescriptionInit;
+        await node.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        if (sdp.type === 'offer') {
+          const answer = await node.pc.createAnswer();
+          await node.pc.setLocalDescription(answer);
+          this.socket?.emit('voice:signal', {
+            targetSocketId: fromSocketId,
+            data: { sdp: node.pc.localDescription },
+          });
+        }
+      } else if (data.candidate) {
+        await node.pc.addIceCandidate(new RTCIceCandidate(data.candidate as RTCIceCandidateInit));
+      }
+    } catch {
+      // Ignore mismatched signaling candidates
+    }
+  }
+
+  public removePeer(socketId: string): void {
+    const node = this.peers.get(socketId);
+    if (!node) return;
+    try {
+      node.source?.disconnect();
+      node.filter?.disconnect();
+      node.gain?.disconnect();
+      node.pc.close();
+      node.audioEl.srcObject = null;
+    } catch {
+      // Ignore cleanup errors
+    }
+    this.peers.delete(socketId);
+  }
+
+  // Real proximity volume fade + house wall lowpass muffling
+  public updateSpatialAudio(
+    listener: { x: number; y: number; z: number },
+    speakers: RemoteSpeakerInfo[],
+    countWallsBetween: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number,
+  ): void {
+    if (!this.audioCtx) return;
+    const now = this.audioCtx.currentTime;
+
+    for (const s of speakers) {
+      const node = this.peers.get(s.socketId);
+      if (!node || !node.gain || !node.filter) continue;
+
+      const dist = Math.hypot(s.x - listener.x, s.y - listener.y, s.z - listener.z);
+      if (dist >= MAX_HEAR_DIST) {
+        node.gain.gain.setTargetAtTime(0, now, 0.08);
+        continue;
+      }
+
+      // Connect lazily when nearby
+      let vol = 1;
+      if (dist > FULL_VOL_DIST) {
+        vol = 1 - (dist - FULL_VOL_DIST) / (MAX_HEAR_DIST - FULL_VOL_DIST);
+        vol = vol * vol; // smooth inverse-like rolloff
+      }
+
+      // Sound isolation: muffle voices passing through solid house walls/roofs
+      const walls = countWallsBetween(listener.x, listener.y, listener.z, s.x, s.y, s.z);
+      let cutoff = 18000;
+      if (walls === 1) {
+        cutoff = 1100;
+        vol *= 0.6;
+      } else if (walls === 2) {
+        cutoff = 680;
+        vol *= 0.36;
+      } else if (walls >= 3) {
+        cutoff = 420;
+        vol *= 0.2;
+      }
+
+      node.filter.frequency.setTargetAtTime(cutoff, now, 0.1);
+      node.gain.gain.setTargetAtTime(Math.max(0, Math.min(1, vol)), now, 0.08);
+    }
+  }
+
+  public dispose(): void {
+    this.peers.forEach((_v, k) => this.removePeer(k));
+    this.localStream?.getTracks().forEach((t) => t.stop());
+    this.localStream = null;
+    void this.audioCtx?.close();
+    this.audioCtx = null;
+  }
+}

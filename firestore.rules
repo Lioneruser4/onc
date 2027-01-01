@@ -1,0 +1,132 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.matches('^[a-zA-Z0-9_-]{1,48}$');
+    }
+
+    function isValidChunkKey(chunkKey) {
+      return chunkKey is string && chunkKey.matches('^-?[0-9]{1,3}_-?[0-9]{1,3}$');
+    }
+
+    function isValidPlayer(playerId) {
+      return incoming().keys().hasAll(['playerId', 'name', 'clanId', 'clanName', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
+        && incoming().keys().hasOnly(['playerId', 'name', 'clanId', 'clanName', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
+        && incoming().playerId == playerId
+        && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 32
+        && incoming().clanId is string && incoming().clanId.size() <= 40
+        && incoming().clanName is string && incoming().clanName.size() <= 20
+        && incoming().hasBed is bool
+        && incoming().bedX is int && incoming().bedX >= -512 && incoming().bedX <= 512
+        && incoming().bedY is int && incoming().bedY >= 0 && incoming().bedY <= 128
+        && incoming().bedZ is int && incoming().bedZ >= -512 && incoming().bedZ <= 512
+        && incoming().updatedAt is timestamp;
+    }
+
+    function isValidClan(clanId) {
+      return incoming().keys().hasAll(['clanId', 'name', 'ownerId', 'ownerName', 'memberCount', 'createdAt'])
+        && incoming().keys().hasOnly(['clanId', 'name', 'ownerId', 'ownerName', 'memberCount', 'createdAt'])
+        && incoming().clanId == clanId
+        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 20
+        && incoming().ownerId is string && incoming().ownerId.size() >= 1 && incoming().ownerId.size() <= 48
+        && incoming().ownerName is string && incoming().ownerName.size() >= 1 && incoming().ownerName.size() <= 32
+        && incoming().memberCount is int && incoming().memberCount >= 0 && incoming().memberCount <= 10000
+        && incoming().createdAt is timestamp;
+    }
+
+    function isValidChunk() {
+      return incoming().keys().hasAll(['cx', 'cz', 'encodedDeltas', 'count', 'updatedBy', 'updatedAt'])
+        && incoming().keys().hasOnly(['cx', 'cz', 'encodedDeltas', 'count', 'updatedBy', 'updatedAt'])
+        && incoming().cx is int && incoming().cx >= -64 && incoming().cx <= 63
+        && incoming().cz is int && incoming().cz >= -64 && incoming().cz <= 63
+        && incoming().encodedDeltas is string && incoming().encodedDeltas.size() <= 180000
+        && (incoming().encodedDeltas.size() == 0 || incoming().encodedDeltas.matches('^[0-9:,]*$'))
+        && incoming().count is int && incoming().count >= 0 && incoming().count <= 16384
+        && incoming().updatedBy is string && incoming().updatedBy.size() >= 1 && incoming().updatedBy.size() <= 48
+        && incoming().updatedAt is timestamp;
+    }
+
+    function isValidRaidAlert() {
+      return incoming().keys().hasAll(['victimId', 'attackerId', 'attackerName', 'attackerClan', 'kind', 'count', 'seen', 'updatedAt'])
+        && incoming().keys().hasOnly(['victimId', 'attackerId', 'attackerName', 'attackerClan', 'kind', 'count', 'seen', 'updatedAt'])
+        && incoming().victimId is string && incoming().victimId.size() >= 1 && incoming().victimId.size() <= 48
+        && incoming().attackerId is string && incoming().attackerId.size() >= 1 && incoming().attackerId.size() <= 48
+        && incoming().attackerName is string && incoming().attackerName.size() >= 1 && incoming().attackerName.size() <= 32
+        && incoming().attackerClan is string && incoming().attackerClan.size() <= 20
+        && incoming().kind in ['bed_destroyed', 'house_damaged']
+        && incoming().count is int && incoming().count >= 1 && incoming().count <= 100000
+        && incoming().seen is bool
+        && incoming().updatedAt is timestamp;
+    }
+
+    // Telegram-linked / minimal player profiles (names, clan link, saved bed spawn)
+    match /players/{playerId} {
+      allow get, list: if isValidId(playerId);
+      allow create: if isValidId(playerId)
+        && isValidPlayer(playerId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(playerId)
+        && isValidPlayer(playerId)
+        && incoming().playerId == existing().playerId
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Permanent clans — never deleted
+    match /clans/{clanId} {
+      allow get, list: if true;
+      allow create: if isValidId(clanId)
+        && isValidClan(clanId)
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(clanId)
+        && isValidClan(clanId)
+        && incoming().clanId == existing().clanId
+        && incoming().name == existing().name
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerName == existing().ownerName
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['memberCount']);
+      allow delete: if false;
+    }
+
+    // Shared sparse world chunks (minimum storage — only placed/broken block deltas)
+    match /shared_chunks/{chunkKey} {
+      allow get, list: if true;
+      allow create: if isValidChunkKey(chunkKey)
+        && isValidChunk()
+        && incoming().updatedAt == request.time;
+      allow update: if isValidChunkKey(chunkKey)
+        && isValidChunk()
+        && incoming().cx == existing().cx
+        && incoming().cz == existing().cz
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Raid alerts tracking who/which clan broke a player's bed or house
+    match /raid_alerts/{alertId} {
+      allow get, list: if true;
+      allow create: if isValidId(alertId)
+        && isValidRaidAlert()
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(alertId)
+        && isValidRaidAlert()
+        && incoming().victimId == existing().victimId
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

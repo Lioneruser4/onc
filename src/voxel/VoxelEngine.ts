@@ -1,0 +1,1436 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { BLOCK_ID, BLOCKS, isOpaqueBlock, isSolidBlock, type BlockId } from './blocks';
+import { getAtlasBundle } from './atlas';
+import { buildChunkGeometry } from './mesher';
+import { MinecraftAvatar } from './avatar';
+import {
+  CHUNK_HEIGHT,
+  CHUNK_SIZE,
+  chunkKey,
+  GROUND_Y,
+  MAX_CHUNK,
+  MIN_CHUNK,
+  VoxelWorldData,
+  WORLD_MAX_X,
+  WORLD_MAX_Z,
+  WORLD_MIN_X,
+  WORLD_MIN_Z,
+  type LightSourcePos,
+} from './worldData';
+import type { ChunkDeltaMap } from '../firebase/worldStore';
+
+export type TimeOfDay = 'day' | 'dusk' | 'night';
+
+export interface EngineStats {
+  fps: number;
+  visibleChunks: number;
+  totalChunks: number;
+  px: number;
+  py: number;
+  pz: number;
+  flying: boolean;
+  thirdPerson: boolean;
+  pointerLocked: boolean;
+  blockCount: number;
+  lookingAtBed: { x: number; y: number; z: number } | null;
+}
+
+export interface RemotePlayerPayload {
+  socketId: string;
+  playerId: string;
+  name: string;
+  clanName: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  moving: boolean;
+  speaking: boolean;
+  hasBed?: boolean;
+  bedX?: number;
+  bedY?: number;
+  bedZ?: number;
+}
+
+export interface EngineCallbacks {
+  onStats: (stats: EngineStats) => void;
+  onBlockChanged: (wx: number, wy: number, wz: number, prevId: number, nextId: number, dirtyChunkKeys: string[]) => void;
+  onPickBlock: (blockId: BlockId) => void;
+  onPointerLockChange: (locked: boolean) => void;
+  onPlayerMove?: (x: number, y: number, z: number, yaw: number, pitch: number, moving: boolean) => void;
+  onSwing?: () => void;
+}
+
+interface ChunkRenderEntry {
+  cx: number;
+  cz: number;
+  group: THREE.Group;
+  opaqueMesh: THREE.Mesh | null;
+  transparentMesh: THREE.Mesh | null;
+  emissiveMesh: THREE.Mesh | null;
+  centerX: number;
+  centerZ: number;
+  boundSphere: THREE.Sphere;
+}
+
+interface RemotePlayerEntry {
+  avatar: MinecraftAvatar;
+  playerId: string;
+  name: string;
+  clanName: string;
+  targetPos: THREE.Vector3;
+  targetYaw: number;
+  targetPitch: number;
+  moving: boolean;
+  speaking: boolean;
+}
+
+interface RaycastHit {
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  blockId: number;
+}
+
+const MAX_POINT_LIGHTS = 8;
+const PLAYER_RADIUS = 0.3;
+const PLAYER_HEIGHT = 1.72;
+const EYE_OFFSET = 1.56;
+const GRAVITY = 26;
+const JUMP_VEL = 9.0;
+const WALK_SPEED = 6.2;
+const SPRINT_SPEED = 9.6;
+const FLY_SPEED = 14.0;
+const REACH_DISTANCE = 7.5;
+const CHUNK_CULL_PAD = 14;
+
+function detectSoftwareWebGL(renderer: THREE.WebGLRenderer): boolean {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!ext) return false;
+    const param = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
+    return param.includes('swiftshader') || param.includes('llvmpipe') || param.includes('software');
+  } catch {
+    return false;
+  }
+}
+
+export class VoxelEngine {
+  private readonly container: HTMLElement;
+  private readonly callbacks: EngineCallbacks;
+  private readonly world = new VoxelWorldData();
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly envRT: THREE.WebGLRenderTarget;
+  private readonly isSoftwareGl: boolean;
+
+  private readonly opaqueMat: THREE.MeshLambertMaterial;
+  private readonly transMat: THREE.MeshLambertMaterial;
+  private readonly emissiveMat: THREE.MeshBasicMaterial;
+
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly skyDisc: THREE.Mesh;
+  private readonly cloudGroup = new THREE.Group();
+  private readonly lightPool: THREE.PointLight[] = [];
+
+  private readonly chunkEntries = new Map<string, ChunkRenderEntry>();
+  private readonly dirtyQueue: string[] = [];
+  private readonly dirtySet = new Set<string>();
+  private readonly targetBox: THREE.LineSegments;
+
+  // Local Minecraft avatar (visible in third-person mode 'V') + first-person held block
+  private localAvatar: MinecraftAvatar;
+  private localName = 'Oyunçu';
+  private localClan = '';
+  private thirdPerson = false;
+  private readonly handGroup = new THREE.Group();
+  private readonly handBlock: THREE.Mesh;
+  private handSwing = 0;
+  private handBob = 0;
+
+  // Remote multiplayer Minecraft avatars
+  private readonly remotePlayers = new Map<string, RemotePlayerEntry>();
+
+  // Pre-allocated math helpers (zero GC inside animation loop)
+  private readonly frustum = new THREE.Frustum();
+  private readonly projScreenMatrix = new THREE.Matrix4();
+  private readonly camForward = new THREE.Vector3();
+  private readonly camPosTmp = new THREE.Vector3();
+  private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  // Lightweight particle burst pool for break/place feedback
+  private readonly particlePool: Array<{
+    mesh: THREE.Mesh;
+    vx: number;
+    vy: number;
+    vz: number;
+    life: number;
+  }> = [];
+  private readonly particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+
+  // Player state
+  private pos = new THREE.Vector3(0.5, GROUND_Y + 1.01, 6.5);
+  private vel = new THREE.Vector3();
+  private yaw = 0;
+  private pitch = -0.14;
+  private grounded = true;
+  private flying = false;
+  private movingNow = false;
+  private lastSpaceTap = 0;
+
+  // Controls
+  private selectedBlock: BlockId = BLOCK_ID.OAK_PLANKS;
+  private renderDistance = 6;
+  private lookSensitivity = 1.0;
+  private timeOfDay: TimeOfDay = 'day';
+  private pointerLocked = false;
+  private controlsSuspended = false;
+  private readonly keys = new Set<string>();
+  private mobileMove = { x: 0, z: 0 };
+  private mobileUp = false;
+  private mobileDown = false;
+  private currentTarget: RaycastHit | null = null;
+
+  // Loop & stats
+  private rafId: number | null = null;
+  private disposed = false;
+  private lastTime = 0;
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private currentFps = 60;
+  private statsTimer = 0;
+  private lightUpdateTimer = 0;
+  private moveBroadcastTimer = 0;
+  private visibleChunkCount = 0;
+  private totalBuiltChunks = 0;
+  private resizeObserver: ResizeObserver;
+  private activeTouchLookId: number | null = null;
+  private lastTouchX = 0;
+  private lastTouchY = 0;
+  private readonly nearbyLights: Array<{ src: LightSourcePos; distSq: number }> = [];
+
+  constructor(container: HTMLElement, callbacks: EngineCallbacks, initialIdentity?: { playerId: string; name: string; clanName: string }) {
+    this.container = container;
+    this.callbacks = callbacks;
+    if (initialIdentity) {
+      this.localName = initialIdentity.name;
+      this.localClan = initialIdentity.clanName;
+    }
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x7cc0f5);
+    this.scene.fog = new THREE.Fog(0x7cc0f5, 52, 128);
+
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(72, w / h, 0.1, 180);
+    this.camera.rotation.order = 'YXZ';
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
+    this.isSoftwareGl = detectSoftwareWebGL(this.renderer);
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(w, h);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    container.appendChild(this.renderer.domElement);
+
+    // Subtle RoomEnvironment for balanced material lighting
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    pmrem.dispose();
+
+    // Shared materials from procedural pixel-art atlas
+    const atlas = getAtlasBundle();
+    this.opaqueMat = new THREE.MeshLambertMaterial({
+      map: atlas.texture,
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+    this.transMat = new THREE.MeshLambertMaterial({
+      map: atlas.texture,
+      vertexColors: true,
+      transparent: true,
+      alphaTest: 0.08,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    this.emissiveMat = new THREE.MeshBasicMaterial({
+      map: atlas.texture,
+      vertexColors: true,
+      side: THREE.FrontSide,
+    });
+
+    // Global sky & sun lights
+    this.hemiLight = new THREE.HemisphereLight(0xd9efff, 0x5c7244, 0.9);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff5e0, 1.4);
+    this.sunLight.position.set(60, 95, 45);
+    this.scene.add(this.sunLight);
+
+    // Crisp blocky Minecraft sun / moon disc
+    this.skyDisc = new THREE.Mesh(
+      new THREE.PlaneGeometry(14, 14),
+      new THREE.MeshBasicMaterial({ color: 0xfff6b8, fog: false, side: THREE.DoubleSide }),
+    );
+    this.skyDisc.position.set(65, 86, -80);
+    this.skyDisc.lookAt(0, 6, 0);
+    this.scene.add(this.skyDisc);
+
+    // Drifting blocky Minecraft clouds
+    this.buildClouds();
+
+    // Pooled dynamic point lights for player-placed torches, lanterns, glowstone, lamps
+    for (let i = 0; i < MAX_POINT_LIGHTS; i++) {
+      const pl = new THREE.PointLight(0xffb85c, 0, 16, 1.6);
+      pl.visible = false;
+      this.scene.add(pl);
+      this.lightPool.push(pl);
+    }
+
+    // Target block wireframe outline
+    const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.008, 1.008, 1.008));
+    const boxMat = new THREE.LineBasicMaterial({ color: 0x0b0e12, transparent: true, opacity: 0.85 });
+    this.targetBox = new THREE.LineSegments(boxGeo, boxMat);
+    this.targetBox.visible = false;
+    this.targetBox.renderOrder = 2;
+    this.scene.add(this.targetBox);
+
+    // Local Minecraft avatar for third-person view ('V')
+    this.localAvatar = new MinecraftAvatar(initialIdentity?.playerId || 'local', this.localName, this.localClan);
+    this.localAvatar.root.visible = false;
+    this.scene.add(this.localAvatar.root);
+
+    // First-person held block preview (attached to camera)
+    const hbGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
+    const hbMat = new THREE.MeshLambertMaterial({ color: BLOCKS[this.selectedBlock]?.color ?? 0xb78e58 });
+    this.handBlock = new THREE.Mesh(hbGeo, hbMat);
+    this.handBlock.position.set(0.46, -0.36, -0.62);
+    this.handBlock.rotation.set(0.28, 0.58, -0.14);
+    this.handGroup.add(this.handBlock);
+    this.camera.add(this.handGroup);
+    this.scene.add(this.camera);
+
+    // Pooled particle cubes for break/place feedback
+    for (let i = 0; i < 18; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.particlePool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0 });
+    }
+
+    this.queueInitialChunks();
+    this.flushDirtyQueue(9);
+    this.applyTimeOfDay(this.timeOfDay);
+    this.updateCameraTransform();
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+    this.bindEvents();
+
+    this.lastTime = performance.now();
+    this.scheduleNextFrame();
+  }
+
+  private buildClouds(): void {
+    const cloudMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      fog: true,
+    });
+    const geo = new THREE.BoxGeometry(1, 2.2, 1);
+    for (let i = 0; i < 18; i++) {
+      const w = 14 + (i % 4) * 8;
+      const d = 10 + ((i * 3) % 4) * 6;
+      const cloud = new THREE.Mesh(geo, cloudMat);
+      cloud.scale.set(w, 1, d);
+      cloud.position.set(((i * 37) % 240) - 120, 46 + (i % 3) * 3, ((i * 53) % 240) - 120);
+      this.cloudGroup.add(cloud);
+    }
+    this.scene.add(this.cloudGroup);
+  }
+
+  private queueInitialChunks(): void {
+    const entries: Array<{ key: string; distSq: number }> = [];
+    const pcx = Math.floor(this.pos.x / CHUNK_SIZE);
+    const pcz = Math.floor(this.pos.z / CHUNK_SIZE);
+    for (let cz = MIN_CHUNK; cz <= MAX_CHUNK; cz++) {
+      for (let cx = MIN_CHUNK; cx <= MAX_CHUNK; cx++) {
+        const dx = cx - pcx;
+        const dz = cz - pcz;
+        entries.push({ key: chunkKey(cx, cz), distSq: dx * dx + dz * dz });
+      }
+    }
+    entries.sort((a, b) => a.distSq - b.distSq);
+    for (let i = 0; i < entries.length; i++) this.enqueueDirty(entries[i].key);
+  }
+
+  private enqueueDirty(key: string): void {
+    if (this.dirtySet.has(key)) return;
+    this.dirtySet.add(key);
+    this.dirtyQueue.push(key);
+  }
+
+  private enqueueDirtyImmediate(key: string): void {
+    if (this.dirtySet.has(key)) {
+      const idx = this.dirtyQueue.indexOf(key);
+      if (idx > 0) {
+        this.dirtyQueue.splice(idx, 1);
+        this.dirtyQueue.unshift(key);
+      }
+      return;
+    }
+    this.dirtySet.add(key);
+    this.dirtyQueue.unshift(key);
+  }
+
+  private rebuildChunkMesh(key: string): void {
+    const parts = key.split('_');
+    const cx = Number(parts[0]);
+    const cz = Number(parts[1]);
+    if (!Number.isInteger(cx) || !Number.isInteger(cz)) return;
+
+    const geos = buildChunkGeometry(this.world, cx, cz);
+    let entry = this.chunkEntries.get(key);
+    if (!entry) {
+      const group = new THREE.Group();
+      group.position.set(cx * CHUNK_SIZE, 0, cz * CHUNK_SIZE);
+      const centerX = cx * CHUNK_SIZE + CHUNK_SIZE * 0.5;
+      const centerZ = cz * CHUNK_SIZE + CHUNK_SIZE * 0.5;
+      entry = {
+        cx,
+        cz,
+        group,
+        opaqueMesh: null,
+        transparentMesh: null,
+        emissiveMesh: null,
+        centerX,
+        centerZ,
+        boundSphere: new THREE.Sphere(new THREE.Vector3(centerX, 14, centerZ), 28),
+      };
+      this.chunkEntries.set(key, entry);
+      this.scene.add(group);
+      this.totalBuiltChunks++;
+    }
+
+    const swapMesh = (
+      current: THREE.Mesh | null,
+      geo: THREE.BufferGeometry | null,
+      mat: THREE.Material,
+      renderOrder: number,
+    ): THREE.Mesh | null => {
+      if (current) {
+        entry!.group.remove(current);
+        current.geometry.dispose();
+      }
+      if (!geo) return null;
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      mesh.renderOrder = renderOrder;
+      entry!.group.add(mesh);
+      return mesh;
+    };
+
+    entry.opaqueMesh = swapMesh(entry.opaqueMesh, geos.opaque, this.opaqueMat, 0);
+    entry.emissiveMesh = swapMesh(entry.emissiveMesh, geos.emissive, this.emissiveMat, 0);
+    entry.transparentMesh = swapMesh(entry.transparentMesh, geos.transparent, this.transMat, 1);
+  }
+
+  private flushDirtyQueue(budget: number): void {
+    let built = 0;
+    while (built < budget && this.dirtyQueue.length > 0) {
+      const key = this.dirtyQueue.shift()!;
+      this.dirtySet.delete(key);
+      this.rebuildChunkMesh(key);
+      built++;
+    }
+  }
+
+  private updateChunkVisibility(): void {
+    this.camera.updateMatrixWorld();
+    this.projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+    this.camera.getWorldDirection(this.camForward);
+
+    const fx = this.camForward.x;
+    const fz = this.camForward.z;
+    const fLen = Math.hypot(fx, fz);
+    const nfx = fLen > 0.001 ? fx / fLen : 0;
+    const nfz = fLen > 0.001 ? fz / fLen : -1;
+
+    const maxDist = (this.renderDistance + 0.5) * CHUNK_SIZE;
+    const maxDistSq = maxDist * maxDist;
+    const px = this.pos.x;
+    const pz = this.pos.z;
+    const pitchFactor = Math.abs(this.camForward.y);
+
+    let visible = 0;
+    this.chunkEntries.forEach((entry) => {
+      const dx = entry.centerX - px;
+      const dz = entry.centerZ - pz;
+      const distSq = dx * dx + dz * dz;
+
+      if (distSq > maxDistSq) {
+        entry.group.visible = false;
+        return;
+      }
+
+      if (!this.thirdPerson && pitchFactor < 0.85 && distSq > 18 * 18) {
+        const dot = dx * nfx + dz * nfz;
+        if (dot < -CHUNK_CULL_PAD) {
+          entry.group.visible = false;
+          return;
+        }
+      }
+
+      const inView = this.frustum.intersectsSphere(entry.boundSphere);
+      entry.group.visible = inView;
+      if (inView) visible++;
+    });
+
+    this.visibleChunkCount = visible;
+  }
+
+  private updateNearestPointLights(): void {
+    const px = this.pos.x;
+    const py = this.pos.y + EYE_OFFSET;
+    const pz = this.pos.z;
+    const maxSearchChunks = 3;
+    const pcx = Math.floor(px / CHUNK_SIZE);
+    const pcz = Math.floor(pz / CHUNK_SIZE);
+
+    this.nearbyLights.length = 0;
+    const nightBoost = this.timeOfDay === 'night' ? 1.2 : this.timeOfDay === 'dusk' ? 0.92 : 0.45;
+
+    for (let cz = pcz - maxSearchChunks; cz <= pcz + maxSearchChunks; cz++) {
+      for (let cx = pcx - maxSearchChunks; cx <= pcx + maxSearchChunks; cx++) {
+        const list = this.world.chunkLights.get(chunkKey(cx, cz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const src = list[i];
+          const dx = src.x - px;
+          const dy = src.y - py;
+          const dz = src.z - pz;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq < 34 * 34) this.nearbyLights.push({ src, distSq });
+        }
+      }
+    }
+
+    if (this.nearbyLights.length > MAX_POINT_LIGHTS) {
+      this.nearbyLights.sort((a, b) => a.distSq - b.distSq);
+    }
+
+    for (let i = 0; i < MAX_POINT_LIGHTS; i++) {
+      const pl = this.lightPool[i];
+      if (i < this.nearbyLights.length) {
+        const src = this.nearbyLights[i].src;
+        const def = BLOCKS[src.blockId];
+        pl.position.set(src.x, src.y, src.z);
+        pl.color.setHex(def?.lightColor ?? 0xffb85c);
+        pl.intensity = (def?.lightIntensity ?? 20) * nightBoost;
+        pl.distance = def?.lightDistance ?? 15;
+        pl.visible = true;
+      } else {
+        pl.visible = false;
+      }
+    }
+  }
+
+  private spawnBurst(wx: number, wy: number, wz: number, colorHex: number): void {
+    let spawned = 0;
+    for (let i = 0; i < this.particlePool.length && spawned < 6; i++) {
+      const p = this.particlePool[i];
+      if (p.life > 0) continue;
+      p.life = 0.28 + Math.random() * 0.14;
+      p.mesh.position.set(
+        wx + 0.5 + (Math.random() - 0.5) * 0.5,
+        wy + 0.5 + (Math.random() - 0.5) * 0.5,
+        wz + 0.5 + (Math.random() - 0.5) * 0.5,
+      );
+      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      p.mesh.scale.setScalar(1);
+      p.mesh.visible = true;
+      p.vx = (Math.random() - 0.5) * 3.8;
+      p.vy = 1.6 + Math.random() * 2.5;
+      p.vz = (Math.random() - 0.5) * 3.8;
+      spawned++;
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = 0; i < this.particlePool.length; i++) {
+      const p = this.particlePool[i];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vy -= 14 * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.scale.setScalar(Math.max(0.05, p.life * 2.8));
+    }
+  }
+
+  // Fast DDA voxel raycast
+  private raycastVoxel(): RaycastHit | null {
+    this.camera.getWorldDirection(this.camForward);
+    this.camPosTmp.set(this.pos.x, this.pos.y + EYE_OFFSET, this.pos.z);
+
+    let x = Math.floor(this.camPosTmp.x);
+    let y = Math.floor(this.camPosTmp.y);
+    let z = Math.floor(this.camPosTmp.z);
+
+    const dx = this.camForward.x;
+    const dy = this.camForward.y;
+    const dz = this.camForward.z;
+
+    const stepX = dx > 0 ? 1 : -1;
+    const stepY = dy > 0 ? 1 : -1;
+    const stepZ = dz > 0 ? 1 : -1;
+
+    const tDeltaX = dx === 0 ? Infinity : Math.abs(1 / dx);
+    const tDeltaY = dy === 0 ? Infinity : Math.abs(1 / dy);
+    const tDeltaZ = dz === 0 ? Infinity : Math.abs(1 / dz);
+
+    let tMaxX = dx === 0 ? Infinity : ((dx > 0 ? x + 1 - this.camPosTmp.x : this.camPosTmp.x - x) * tDeltaX);
+    let tMaxY = dy === 0 ? Infinity : ((dy > 0 ? y + 1 - this.camPosTmp.y : this.camPosTmp.y - y) * tDeltaY);
+    let tMaxZ = dz === 0 ? Infinity : ((dz > 0 ? z + 1 - this.camPosTmp.z : this.camPosTmp.z - z) * tDeltaZ);
+
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    let dist = 0;
+
+    for (let i = 0; i < 64 && dist <= REACH_DISTANCE; i++) {
+      const id = this.world.getBlock(x, y, z);
+      if (id !== BLOCK_ID.AIR) {
+        return { x, y, z, nx, ny, nz, blockId: id };
+      }
+
+      if (tMaxX < tMaxY) {
+        if (tMaxX < tMaxZ) {
+          dist = tMaxX;
+          tMaxX += tDeltaX;
+          x += stepX;
+          nx = -stepX;
+          ny = 0;
+          nz = 0;
+        } else {
+          dist = tMaxZ;
+          tMaxZ += tDeltaZ;
+          z += stepZ;
+          nx = 0;
+          ny = 0;
+          nz = -stepZ;
+        }
+      } else {
+        if (tMaxY < tMaxZ) {
+          dist = tMaxY;
+          tMaxY += tDeltaY;
+          y += stepY;
+          nx = 0;
+          ny = -stepY;
+          nz = 0;
+        } else {
+          dist = tMaxZ;
+          tMaxZ += tDeltaZ;
+          z += stepZ;
+          nx = 0;
+          ny = 0;
+          nz = -stepZ;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Real voice wall-occlusion check: counts opaque solid blocks between two speakers
+  public countSolidBlocksBetween(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+    const dist = Math.hypot(bx - ax, by - ay, bz - az);
+    const steps = Math.min(40, Math.ceil(dist * 1.6));
+    if (steps <= 1) return 0;
+    let lastKey = '';
+    let walls = 0;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const sx = Math.floor(ax + (bx - ax) * t);
+      const sy = Math.floor(ay + (by - ay) * t);
+      const sz = Math.floor(az + (bz - az) * t);
+      const k = `${sx},${sy},${sz}`;
+      if (k === lastKey) continue;
+      lastKey = k;
+      if (isOpaqueBlock(this.world.getBlock(sx, sy, sz))) {
+        walls++;
+        if (walls >= 3) return 3;
+      }
+    }
+    return walls;
+  }
+
+  private boxCollides(x: number, y: number, z: number): boolean {
+    const minX = Math.floor(x - PLAYER_RADIUS);
+    const maxX = Math.floor(x + PLAYER_RADIUS);
+    const minY = Math.floor(y);
+    const maxY = Math.floor(y + PLAYER_HEIGHT);
+    const minZ = Math.floor(z - PLAYER_RADIUS);
+    const maxZ = Math.floor(z + PLAYER_RADIUS);
+
+    for (let by = minY; by <= maxY; by++) {
+      for (let bz = minZ; bz <= maxZ; bz++) {
+        for (let bx = minX; bx <= maxX; bx++) {
+          if (isSolidBlock(this.world.getBlock(bx, by, bz))) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private blockOverlapsPlayer(bx: number, by: number, bz: number): boolean {
+    const pMinX = this.pos.x - PLAYER_RADIUS;
+    const pMaxX = this.pos.x + PLAYER_RADIUS;
+    const pMinY = this.pos.y;
+    const pMaxY = this.pos.y + PLAYER_HEIGHT;
+    const pMinZ = this.pos.z - PLAYER_RADIUS;
+    const pMaxZ = this.pos.z + PLAYER_RADIUS;
+    return bx < pMaxX && bx + 1 > pMinX && by < pMaxY && by + 1 > pMinY && bz < pMaxZ && bz + 1 > pMinZ;
+  }
+
+  private updatePhysics(dt: number): void {
+    let moveX = this.mobileMove.x;
+    let moveZ = this.mobileMove.z;
+
+    if (!this.controlsSuspended) {
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveZ -= 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveZ += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveX -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveX += 1;
+    }
+
+    const len = Math.hypot(moveX, moveZ);
+    if (len > 1) {
+      moveX /= len;
+      moveZ /= len;
+    }
+
+    this.movingNow = len > 0.08;
+
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    const sprint = this.keys.has('ControlLeft') || this.keys.has('KeyR');
+    const speed = this.flying ? FLY_SPEED * (sprint ? 1.45 : 1) : sprint ? SPRINT_SPEED : WALK_SPEED;
+
+    this.vel.x = (moveX * cosY + moveZ * sinY) * speed;
+    this.vel.z = (-moveX * sinY + moveZ * cosY) * speed;
+
+    if (this.flying) {
+      let vy = 0;
+      if (!this.controlsSuspended) {
+        if (this.keys.has('Space') || this.mobileUp) vy += FLY_SPEED * 0.75;
+        if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.mobileDown) vy -= FLY_SPEED * 0.75;
+      }
+      this.vel.y = vy;
+    } else {
+      this.vel.y -= GRAVITY * dt;
+      if (this.vel.y < -38) this.vel.y = -38;
+      if (!this.controlsSuspended && (this.keys.has('Space') || this.mobileUp) && this.grounded) {
+        this.vel.y = JUMP_VEL;
+        this.grounded = false;
+      }
+    }
+
+    const nextX = Math.max(WORLD_MIN_X + 1, Math.min(WORLD_MAX_X, this.pos.x + this.vel.x * dt));
+    if (!this.boxCollides(nextX, this.pos.y, this.pos.z)) this.pos.x = nextX;
+
+    const nextZ = Math.max(WORLD_MIN_Z + 1, Math.min(WORLD_MAX_Z, this.pos.z + this.vel.z * dt));
+    if (!this.boxCollides(this.pos.x, this.pos.y, nextZ)) this.pos.z = nextZ;
+
+    const nextY = this.pos.y + this.vel.y * dt;
+    if (this.vel.y <= 0) {
+      if (this.boxCollides(this.pos.x, nextY, this.pos.z)) {
+        this.pos.y = Math.floor(nextY) + 1.001;
+        this.vel.y = 0;
+        this.grounded = true;
+      } else {
+        this.pos.y = Math.max(1.01, nextY);
+        this.grounded = false;
+      }
+    } else {
+      if (this.boxCollides(this.pos.x, nextY, this.pos.z)) {
+        this.vel.y = 0;
+      } else {
+        this.pos.y = Math.min(CHUNK_HEIGHT + 16, nextY);
+      }
+    }
+
+    // Update local Minecraft avatar in third-person mode
+    this.localAvatar.root.position.copy(this.pos);
+    this.localAvatar.root.rotation.y = this.yaw + Math.PI;
+    this.localAvatar.animate(dt, this.movingNow, this.pitch);
+
+    // Subtle held-block bob + swing in first-person
+    if (this.movingNow && !this.flying) this.handBob += dt * 9.0;
+    const bobY = Math.sin(this.handBob) * 0.025;
+    const bobX = Math.cos(this.handBob * 0.5) * 0.018;
+    let swingRot = 0;
+    let swingZ = 0;
+    if (this.handSwing > 0) {
+      this.handSwing -= dt;
+      const p = Math.max(0, this.handSwing / 0.22);
+      swingRot = Math.sin(p * Math.PI) * 0.85;
+      swingZ = Math.sin(p * Math.PI) * 0.14;
+    }
+    this.handGroup.visible = !this.thirdPerson;
+    this.handBlock.position.set(0.46 + bobX, -0.36 + bobY, -0.62 - swingZ);
+    this.handBlock.rotation.set(0.28 - swingRot, 0.58, -0.14 + swingRot * 0.4);
+
+    this.updateCameraTransform();
+  }
+
+  private updateCameraTransform(): void {
+    this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
+    this.camera.quaternion.setFromEuler(this.euler);
+
+    if (this.thirdPerson) {
+      this.localAvatar.root.visible = true;
+      const back = 4.2;
+      const cx = this.pos.x + Math.sin(this.yaw) * Math.cos(this.pitch) * back;
+      const cy = this.pos.y + EYE_OFFSET + 0.65 - Math.sin(this.pitch) * back * 0.5;
+      const cz = this.pos.z + Math.cos(this.yaw) * Math.cos(this.pitch) * back;
+      this.camera.position.set(cx, Math.max(GROUND_Y + 0.6, cy), cz);
+    } else {
+      this.localAvatar.root.visible = false;
+      this.camera.position.set(this.pos.x, this.pos.y + EYE_OFFSET, this.pos.z);
+    }
+  }
+
+  public breakTarget(): void {
+    const hit = this.currentTarget ?? this.raycastVoxel();
+    if (!hit) return;
+    const def = BLOCKS[hit.blockId];
+    if (def?.unbreakable) return;
+    this.handSwing = 0.22;
+    this.localAvatar.triggerSwing();
+    this.callbacks.onSwing?.();
+
+    const prevId = hit.blockId;
+    const dirty = this.world.setBlock(hit.x, hit.y, hit.z, BLOCK_ID.AIR);
+    if (dirty.length > 0) {
+      this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
+      for (const k of dirty) this.enqueueDirtyImmediate(k);
+      this.flushDirtyQueue(dirty.length);
+      this.updateNearestPointLights();
+      this.callbacks.onBlockChanged(hit.x, hit.y, hit.z, prevId, BLOCK_ID.AIR, dirty);
+    }
+  }
+
+  public placeTarget(): void {
+    const hit = this.currentTarget ?? this.raycastVoxel();
+    if (!hit) return;
+    const tx = hit.x + hit.nx;
+    const ty = hit.y + hit.ny;
+    const tz = hit.z + hit.nz;
+    if (!this.world.isInsideWorld(tx, ty, tz)) return;
+
+    const def = BLOCKS[this.selectedBlock];
+    if (def?.solid && this.blockOverlapsPlayer(tx, ty, tz)) return;
+
+    this.handSwing = 0.22;
+    this.localAvatar.triggerSwing();
+    this.callbacks.onSwing?.();
+
+    const prevId = this.world.getBlock(tx, ty, tz);
+    const dirty = this.world.setBlock(tx, ty, tz, this.selectedBlock);
+    if (dirty.length > 0) {
+      this.spawnBurst(tx, ty, tz, def?.color ?? 0xffffff);
+      for (const k of dirty) this.enqueueDirtyImmediate(k);
+      this.flushDirtyQueue(dirty.length);
+      this.updateNearestPointLights();
+      this.callbacks.onBlockChanged(tx, ty, tz, prevId, this.selectedBlock, dirty);
+    }
+  }
+
+  // Apply remote player's block edit (idempotent, never re-emits!)
+  public setRemoteBlock(wx: number, wy: number, wz: number, blockId: number): void {
+    const dirty = this.world.setBlock(wx, wy, wz, blockId);
+    if (dirty.length > 0) {
+      for (const k of dirty) this.enqueueDirtyImmediate(k);
+      this.flushDirtyQueue(dirty.length);
+      this.updateNearestPointLights();
+    }
+  }
+
+  // Remote multiplayer avatar management
+  public upsertRemotePlayer(p: RemotePlayerPayload): void {
+    let entry = this.remotePlayers.get(p.socketId);
+    if (!entry) {
+      const avatar = new MinecraftAvatar(p.playerId, p.name, p.clanName);
+      avatar.root.position.set(p.x, p.y, p.z);
+      this.scene.add(avatar.root);
+      entry = {
+        avatar,
+        playerId: p.playerId,
+        name: p.name,
+        clanName: p.clanName,
+        targetPos: new THREE.Vector3(p.x, p.y, p.z),
+        targetYaw: p.yaw,
+        targetPitch: p.pitch,
+        moving: p.moving,
+        speaking: p.speaking,
+      };
+      this.remotePlayers.set(p.socketId, entry);
+    } else {
+      entry.name = p.name;
+      entry.clanName = p.clanName;
+      entry.targetPos.set(p.x, p.y, p.z);
+      entry.targetYaw = p.yaw;
+      entry.targetPitch = p.pitch;
+      entry.moving = p.moving;
+      entry.speaking = p.speaking;
+      entry.avatar.updateNameTag(p.clanName, p.name, p.speaking);
+    }
+  }
+
+  public moveRemotePlayer(socketId: string, x: number, y: number, z: number, yaw: number, pitch: number, moving: boolean, speaking?: boolean): void {
+    const entry = this.remotePlayers.get(socketId);
+    if (!entry) return;
+    entry.targetPos.set(x, y, z);
+    entry.targetYaw = yaw;
+    entry.targetPitch = pitch;
+    entry.moving = moving;
+    if (typeof speaking === 'boolean') {
+      entry.speaking = speaking;
+      entry.avatar.updateNameTag(entry.clanName, entry.name, speaking);
+    }
+  }
+
+  public swingRemotePlayer(socketId: string): void {
+    this.remotePlayers.get(socketId)?.avatar.triggerSwing();
+  }
+
+  public removeRemotePlayer(socketId: string): void {
+    const entry = this.remotePlayers.get(socketId);
+    if (!entry) return;
+    this.scene.remove(entry.avatar.root);
+    entry.avatar.dispose();
+    this.remotePlayers.delete(socketId);
+  }
+
+  public updateLocalIdentity(name: string, clanName: string): void {
+    this.localName = name;
+    this.localClan = clanName;
+    this.localAvatar.updateNameTag(clanName, name, false);
+  }
+
+  public getPlayerPosition(): { x: number; y: number; z: number } {
+    return { x: this.pos.x, y: this.pos.y, z: this.pos.z };
+  }
+
+  // Smart safe respawn around a saved bed coordinate (even if bed is broken or covered with blocks!)
+  public spawnSafelyNear(bx: number, by: number, bz: number): void {
+    const isSafe = (x: number, y: number, z: number): boolean => {
+      if (!this.world.isInsideWorld(x, y, z) || y < 1) return false;
+      const feet = this.world.getBlock(x, y, z);
+      const head = this.world.getBlock(x, y + 1, z);
+      const below = this.world.getBlock(x, y - 1, z);
+      return !isSolidBlock(feet) && !isSolidBlock(head) && (isSolidBlock(below) || y <= GROUND_Y + 1);
+    };
+
+    const ix = Math.floor(bx);
+    const iy = Math.max(GROUND_Y + 1, Math.floor(by));
+    const iz = Math.floor(bz);
+
+    if (isSafe(ix, iy, iz)) {
+      this.pos.set(ix + 0.5, iy + 0.05, iz + 0.5);
+      this.vel.set(0, 0, 0);
+      this.updateCameraTransform();
+      return;
+    }
+
+    // Spiral outward up to radius 6 to find clear standing ground near the bed/house
+    for (let r = 1; r <= 6; r++) {
+      for (let dz = -r; dz <= r; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+          for (let dy = 0; dy <= 5; dy++) {
+            if (isSafe(ix + dx, iy + dy, iz + dz)) {
+              this.pos.set(ix + dx + 0.5, iy + dy + 0.05, iz + dz + 0.5);
+              this.vel.set(0, 0, 0);
+              this.updateCameraTransform();
+              return;
+            }
+          }
+          for (let dy = -1; dy >= -4; dy--) {
+            if (isSafe(ix + dx, iy + dy, iz + dz)) {
+              this.pos.set(ix + dx + 0.5, iy + dy + 0.05, iz + dz + 0.5);
+              this.vel.set(0, 0, 0);
+              this.updateCameraTransform();
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    // Fallback: safely stand above exact X/Z on top of whatever blocks exist
+    let topY = GROUND_Y + 1;
+    for (let y = CHUNK_HEIGHT - 2; y >= 1; y--) {
+      if (isSolidBlock(this.world.getBlock(ix, y, iz))) {
+        topY = y + 1;
+        break;
+      }
+    }
+    this.pos.set(ix + 0.5, topY + 0.05, iz + 0.5);
+    this.vel.set(0, 0, 0);
+    this.updateCameraTransform();
+  }
+
+  private pickTargetBlock(): void {
+    const hit = this.currentTarget ?? this.raycastVoxel();
+    if (!hit) return;
+    const def = BLOCKS[hit.blockId];
+    if (def && !def.hidden) {
+      this.selectedBlock = hit.blockId as BlockId;
+      this.syncHandBlockColor();
+      this.callbacks.onPickBlock(hit.blockId as BlockId);
+    }
+  }
+
+  private syncHandBlockColor(): void {
+    const mat = this.handBlock.material as THREE.MeshLambertMaterial;
+    mat.color.setHex(BLOCKS[this.selectedBlock]?.color ?? 0xb78e58);
+  }
+
+  public setSelectedBlock(id: BlockId): void {
+    this.selectedBlock = id;
+    this.syncHandBlockColor();
+  }
+
+  public setLookSensitivity(val: number): void {
+    this.lookSensitivity = Math.max(0.4, Math.min(2.2, val));
+  }
+
+  public toggleThirdPerson(): boolean {
+    this.thirdPerson = !this.thirdPerson;
+    this.updateCameraTransform();
+    return this.thirdPerson;
+  }
+
+  public setControlsSuspended(suspended: boolean): void {
+    this.controlsSuspended = suspended;
+    if (suspended) {
+      this.keys.clear();
+      this.mobileMove.x = 0;
+      this.mobileMove.z = 0;
+      this.mobileUp = false;
+      this.mobileDown = false;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock();
+      }
+    }
+  }
+
+  public requestPointerLock(): void {
+    if (this.controlsSuspended) return;
+    try {
+      this.renderer.domElement.requestPointerLock?.();
+    } catch {
+      // Ignore in restricted frames
+    }
+  }
+
+  public toggleFly(): boolean {
+    this.flying = !this.flying;
+    if (this.flying) this.vel.y = 0;
+    return this.flying;
+  }
+
+  public setRenderDistance(chunks: number): void {
+    this.renderDistance = Math.max(3, Math.min(10, Math.round(chunks)));
+    const farDist = this.renderDistance * CHUNK_SIZE + 24;
+    this.camera.far = farDist + 40;
+    this.camera.updateProjectionMatrix();
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = farDist * 0.45;
+      this.scene.fog.far = farDist;
+    }
+  }
+
+  public applyTimeOfDay(mode: TimeOfDay): void {
+    this.timeOfDay = mode;
+    const discMat = this.skyDisc.material as THREE.MeshBasicMaterial;
+    if (mode === 'day') {
+      this.scene.background = new THREE.Color(0x7cc0f5);
+      if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.setHex(0x7cc0f5);
+      this.hemiLight.color.setHex(0xd9efff);
+      this.hemiLight.groundColor.setHex(0x5c7244);
+      this.hemiLight.intensity = 0.9;
+      this.sunLight.color.setHex(0xfff5e0);
+      this.sunLight.intensity = 1.4;
+      this.sunLight.position.set(60, 95, 45);
+      discMat.color.setHex(0xfff5b8);
+      this.cloudGroup.visible = true;
+      this.renderer.toneMappingExposure = 1.06;
+    } else if (mode === 'dusk') {
+      this.scene.background = new THREE.Color(0xd98659);
+      if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.setHex(0xd98659);
+      this.hemiLight.color.setHex(0xffc99e);
+      this.hemiLight.groundColor.setHex(0x3a3240);
+      this.hemiLight.intensity = 0.54;
+      this.sunLight.color.setHex(0xff9c59);
+      this.sunLight.intensity = 0.95;
+      this.sunLight.position.set(-70, 26, -30);
+      discMat.color.setHex(0xffb36b);
+      this.cloudGroup.visible = true;
+      this.renderer.toneMappingExposure = 1.0;
+    } else {
+      this.scene.background = new THREE.Color(0x0b1222);
+      if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.setHex(0x0b1222);
+      this.hemiLight.color.setHex(0x39507d);
+      this.hemiLight.groundColor.setHex(0x0e131e);
+      this.hemiLight.intensity = 0.28;
+      this.sunLight.color.setHex(0x8cb4ff);
+      this.sunLight.intensity = 0.34;
+      this.sunLight.position.set(-45, 70, -55);
+      discMat.color.setHex(0xdce8ff);
+      this.cloudGroup.visible = false;
+      this.renderer.toneMappingExposure = 1.02;
+    }
+    this.updateNearestPointLights();
+  }
+
+  public setMobileMove(x: number, z: number): void {
+    this.mobileMove.x = x;
+    this.mobileMove.z = z;
+  }
+
+  public setMobileVertical(up: boolean, down: boolean): void {
+    this.mobileUp = up;
+    this.mobileDown = down;
+  }
+
+  public loadDeltas(deltas: ChunkDeltaMap): void {
+    const touched = this.world.applySerializedDeltas(deltas);
+    this.chunkEntries.forEach((_entry, key) => {
+      if (touched.includes(key)) {
+        this.enqueueDirtyImmediate(key);
+        const [cx, cz] = key.split('_').map(Number);
+        if (cx > MIN_CHUNK) this.enqueueDirty(chunkKey(cx - 1, cz));
+        if (cx < MAX_CHUNK) this.enqueueDirty(chunkKey(cx + 1, cz));
+        if (cz > MIN_CHUNK) this.enqueueDirty(chunkKey(cx, cz - 1));
+        if (cz < MAX_CHUNK) this.enqueueDirty(chunkKey(cx, cz + 1));
+      } else {
+        this.enqueueDirty(key);
+      }
+    });
+    this.flushDirtyQueue(16);
+    this.updateNearestPointLights();
+  }
+
+  public exportChunkDeltas(): ChunkDeltaMap {
+    return this.world.exportSerializedDeltas();
+  }
+
+  public getChunkDeltaMap(key: string): Map<number, number> {
+    const existing = this.world.deltas.get(key);
+    return existing ? new Map(existing) : new Map();
+  }
+
+  public teleportHome(): void {
+    this.pos.set(0.5, GROUND_Y + 1.05, 6.5);
+    this.vel.set(0, 0, 0);
+    this.yaw = 0;
+    this.pitch = -0.12;
+    this.updateCameraTransform();
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.controlsSuspended) return;
+    if (e.code === 'Space' && !e.repeat) {
+      const now = performance.now();
+      if (now - this.lastSpaceTap < 280) this.toggleFly();
+      this.lastSpaceTap = now;
+    }
+    if (e.code === 'KeyF' && !e.repeat) this.toggleFly();
+    if (e.code === 'KeyV' && !e.repeat) this.toggleThirdPerson();
+    this.keys.add(e.code);
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private onMouseMove = (e: MouseEvent): void => {
+    if (!this.pointerLocked || this.controlsSuspended) return;
+    const sens = 0.0022 * this.lookSensitivity;
+    this.yaw -= e.movementX * sens;
+    this.pitch -= e.movementY * sens;
+    const limit = Math.PI * 0.49;
+    if (this.pitch > limit) this.pitch = limit;
+    if (this.pitch < -limit) this.pitch = -limit;
+  };
+
+  private onMouseDown = (e: MouseEvent): void => {
+    if (this.controlsSuspended) return;
+    if (e.target !== this.renderer.domElement) return;
+    if (!this.pointerLocked) {
+      this.requestPointerLock();
+      return;
+    }
+    if (e.button === 0) this.breakTarget();
+    else if (e.button === 2) this.placeTarget();
+    else if (e.button === 1) {
+      e.preventDefault();
+      this.pickTargetBlock();
+    }
+  };
+
+  private onContextMenu = (e: MouseEvent): void => {
+    if (e.target === this.renderer.domElement) e.preventDefault();
+  };
+
+  private onPointerLockChange = (): void => {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    this.callbacks.onPointerLockChange(this.pointerLocked);
+  };
+
+  private onTouchStart = (e: TouchEvent): void => {
+    if (this.controlsSuspended) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.clientX > window.innerWidth * 0.35 && this.activeTouchLookId === null) {
+        this.activeTouchLookId = t.identifier;
+        this.lastTouchX = t.clientX;
+        this.lastTouchY = t.clientY;
+      }
+    }
+  };
+
+  private onTouchMove = (e: TouchEvent): void => {
+    if (this.controlsSuspended || this.activeTouchLookId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === this.activeTouchLookId) {
+        const dx = t.clientX - this.lastTouchX;
+        const dy = t.clientY - this.lastTouchY;
+        this.lastTouchX = t.clientX;
+        this.lastTouchY = t.clientY;
+        const sens = 0.0046 * this.lookSensitivity;
+        this.yaw -= dx * sens;
+        this.pitch -= dy * sens;
+        const limit = Math.PI * 0.49;
+        if (this.pitch > limit) this.pitch = limit;
+        if (this.pitch < -limit) this.pitch = -limit;
+      }
+    }
+  };
+
+  private onTouchEnd = (e: TouchEvent): void => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.activeTouchLookId) {
+        this.activeTouchLookId = null;
+      }
+    }
+  };
+
+  private bindEvents(): void {
+    const dom = this.renderer.domElement;
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('mousemove', this.onMouseMove);
+    dom.addEventListener('mousedown', this.onMouseDown);
+    dom.addEventListener('contextmenu', this.onContextMenu);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    dom.addEventListener('touchstart', this.onTouchStart, { passive: true });
+    dom.addEventListener('touchmove', this.onTouchMove, { passive: true });
+    dom.addEventListener('touchend', this.onTouchEnd, { passive: true });
+    dom.addEventListener('touchcancel', this.onTouchEnd, { passive: true });
+  }
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  private afterDraw(cb: () => void): void {
+    if (!this.isSoftwareGl) {
+      this.rafId = requestAnimationFrame(cb);
+      return;
+    }
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (gl && typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) return;
+        const status = sync ? gl.clientWaitSync(sync, 0, 0) : gl.ALREADY_SIGNALED;
+        if (status === gl.TIMEOUT_EXPIRED) {
+          window.setTimeout(poll, 16);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          window.setTimeout(() => {
+            if (!this.disposed) this.rafId = requestAnimationFrame(cb);
+          }, 80);
+        }
+      };
+      window.setTimeout(poll, 16);
+    } else {
+      window.setTimeout(() => {
+        if (!this.disposed) this.rafId = requestAnimationFrame(cb);
+      }, 80);
+    }
+  }
+
+  private scheduleNextFrame(): void {
+    this.afterDraw(this.tick);
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastTime) * 0.001;
+    this.lastTime = now;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+
+    if (this.dirtyQueue.length > 0) {
+      this.flushDirtyQueue(this.isSoftwareGl ? 2 : 3);
+    }
+
+    // Gentle cloud drift
+    this.cloudGroup.position.x += dt * 0.85;
+    if (this.cloudGroup.position.x > 120) this.cloudGroup.position.x = -120;
+
+    this.updatePhysics(dt);
+    this.updateParticles(dt);
+
+    // Smooth remote player avatar interpolation & animation
+    const lerpK = Math.min(1, dt * 11);
+    this.remotePlayers.forEach((rp) => {
+      rp.avatar.root.position.lerp(rp.targetPos, lerpK);
+      rp.avatar.root.rotation.y = rp.targetYaw + Math.PI;
+      rp.avatar.animate(dt, rp.moving, rp.targetPitch);
+    });
+
+    // Broadcast local movement at ~15 Hz
+    this.moveBroadcastTimer += dt;
+    if (this.moveBroadcastTimer >= 0.066) {
+      this.moveBroadcastTimer = 0;
+      this.callbacks.onPlayerMove?.(this.pos.x, this.pos.y, this.pos.z, this.yaw, this.pitch, this.movingNow);
+    }
+
+    // Update target wireframe block outline
+    this.currentTarget = this.raycastVoxel();
+    if (this.currentTarget) {
+      this.targetBox.position.set(this.currentTarget.x + 0.5, this.currentTarget.y + 0.5, this.currentTarget.z + 0.5);
+      this.targetBox.visible = true;
+    } else {
+      this.targetBox.visible = false;
+    }
+
+    this.updateChunkVisibility();
+
+    this.lightUpdateTimer += dt;
+    if (this.lightUpdateTimer >= 0.125) {
+      this.lightUpdateTimer = 0;
+      this.updateNearestPointLights();
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    this.fpsAccum += dt;
+    this.fpsFrames++;
+    this.statsTimer += dt;
+    if (this.statsTimer >= 0.25) {
+      this.currentFps = Math.round(this.fpsFrames / Math.max(0.001, this.fpsAccum));
+      this.fpsAccum = 0;
+      this.fpsFrames = 0;
+      this.statsTimer = 0;
+      const bed = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.BED
+        ? { x: this.currentTarget.x, y: this.currentTarget.y, z: this.currentTarget.z }
+        : null;
+      this.callbacks.onStats({
+        fps: this.currentFps,
+        visibleChunks: this.visibleChunkCount,
+        totalChunks: this.totalBuiltChunks,
+        px: Math.floor(this.pos.x),
+        py: Math.floor(this.pos.y),
+        pz: Math.floor(this.pos.z),
+        flying: this.flying,
+        thirdPerson: this.thirdPerson,
+        pointerLocked: this.pointerLocked,
+        blockCount: this.world.getTotalDeltaStats().blockCount,
+        lookingAtBed: bed,
+      });
+    }
+
+    this.scheduleNextFrame();
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.resizeObserver.disconnect();
+
+    const dom = this.renderer.domElement;
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('mousemove', this.onMouseMove);
+    dom.removeEventListener('mousedown', this.onMouseDown);
+    dom.removeEventListener('contextmenu', this.onContextMenu);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    dom.removeEventListener('touchstart', this.onTouchStart);
+    dom.removeEventListener('touchmove', this.onTouchMove);
+    dom.removeEventListener('touchend', this.onTouchEnd);
+    dom.removeEventListener('touchcancel', this.onTouchEnd);
+
+    this.chunkEntries.forEach((entry) => {
+      entry.opaqueMesh?.geometry.dispose();
+      entry.transparentMesh?.geometry.dispose();
+      entry.emissiveMesh?.geometry.dispose();
+    });
+    this.chunkEntries.clear();
+    this.remotePlayers.forEach((rp) => rp.avatar.dispose());
+    this.remotePlayers.clear();
+    this.localAvatar.dispose();
+    this.handBlock.geometry.dispose();
+    (this.handBlock.material as THREE.Material).dispose();
+    this.skyDisc.geometry.dispose();
+    (this.skyDisc.material as THREE.Material).dispose();
+    this.opaqueMat.dispose();
+    this.transMat.dispose();
+    this.emissiveMat.dispose();
+    this.targetBox.geometry.dispose();
+    (this.targetBox.material as THREE.Material).dispose();
+    this.particleGeo.dispose();
+    for (const p of this.particlePool) (p.mesh.material as THREE.Material).dispose();
+    this.envRT.dispose();
+    this.renderer.dispose();
+    if (dom.parentNode === this.container) this.container.removeChild(dom);
+  }
+}

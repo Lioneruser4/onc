@@ -1,0 +1,83 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Minimal persistent player identity, clan link, and saved bed spawn coordinates.",
+      "type": "object",
+      "properties": {
+        "playerId": { "type": "string", "description": "Telegram ID or persistent local player ID." },
+        "name": { "type": "string", "maxLength": 32 },
+        "clanId": { "type": "string", "maxLength": 40 },
+        "clanName": { "type": "string", "maxLength": 20 },
+        "hasBed": { "type": "boolean" },
+        "bedX": { "type": "number" },
+        "bedY": { "type": "number" },
+        "bedZ": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["playerId", "name", "clanId", "clanName", "hasBed", "bedX", "bedY", "bedZ", "updatedAt"]
+    },
+    "Clan": {
+      "title": "Clan",
+      "description": "Permanent clan record stored in Firebase Firestore (never deleted).",
+      "type": "object",
+      "properties": {
+        "clanId": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 20 },
+        "ownerId": { "type": "string", "maxLength": 48 },
+        "ownerName": { "type": "string", "maxLength": 32 },
+        "memberCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clanId", "name", "ownerId", "ownerName", "memberCount", "createdAt"]
+    },
+    "SharedChunk": {
+      "title": "SharedChunk",
+      "description": "Minimal sparse block delta string for a 16x48x16 chunk of the shared online world.",
+      "type": "object",
+      "properties": {
+        "cx": { "type": "number" },
+        "cz": { "type": "number" },
+        "encodedDeltas": { "type": "string", "maxLength": 180000 },
+        "count": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 48 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cx", "cz", "encodedDeltas", "count", "updatedBy", "updatedAt"]
+    },
+    "RaidAlert": {
+      "title": "RaidAlert",
+      "description": "Permanent record notifying a player which player/clan destroyed their bed or house.",
+      "type": "object",
+      "properties": {
+        "victimId": { "type": "string", "maxLength": 48 },
+        "attackerId": { "type": "string", "maxLength": 48 },
+        "attackerName": { "type": "string", "maxLength": 32 },
+        "attackerClan": { "type": "string", "maxLength": 20 },
+        "kind": { "type": "string", "maxLength": 20 },
+        "count": { "type": "number" },
+        "seen": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["victimId", "attackerId", "attackerName", "attackerClan", "kind", "count", "seen", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Minimal player record storing name, clan, and bed spawn location."
+    },
+    "/clans/{clanId}": {
+      "schema": { "$ref": "#/entities/Clan" },
+      "description": "Permanent clans that are never deleted."
+    },
+    "/shared_chunks/{chunkKey}": {
+      "schema": { "$ref": "#/entities/SharedChunk" },
+      "description": "Minimal sparse deltas for all houses and blocks across the shared world."
+    },
+    "/raid_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/RaidAlert" },
+      "description": "Notifications recording which player or clan damaged/destroyed a player's bed or house."
+    }
+  }
+}

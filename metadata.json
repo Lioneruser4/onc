@@ -1,0 +1,6 @@
+{
+  "name": "Mahalle Life",
+  "description": "Free 3D voxel house-building sandbox with building blocks, light items, frustum-culled high-FPS chunk rendering, and persistent Firebase Firestore saves.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
