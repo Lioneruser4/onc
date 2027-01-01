@@ -28,6 +28,9 @@ export interface Translations {
   dragHint: string;
   returnHome: string;
   returnBed: string;
+  returningBed: string;
+  returnBedHint: string;
+  returnBedCancelled: string;
   saveBed: string;
   savingBed: string;
   bedSaved: string;
@@ -101,6 +104,9 @@ const DICTS: Record<LangCode, Translations> = {
     dragHint: 'Düymələri sürüşdürərək yerini dəyiş',
     returnHome: 'Başlanğıca Qayıt',
     returnBed: 'Yatağıma Qayıt',
+    returningBed: 'Yatağıma qayıdıram...',
+    returnBedHint: 'Hasar alsan dayanacaq',
+    returnBedCancelled: 'Hasar aldın! Yatağa qayıtma dayandı.',
     saveBed: 'Yataqda Save Et (3 san)',
     savingBed: 'Yataq qeyd edilir...',
     bedSaved: 'Yataq yadda saxlanıldı!',
@@ -172,6 +178,9 @@ const DICTS: Record<LangCode, Translations> = {
     dragHint: 'Tuşları sürükleyerek yerini değiştir',
     returnHome: 'Başlangıca Dön',
     returnBed: 'Yatağıma Dön',
+    returningBed: 'Yatağıma dönülüyor...',
+    returnBedHint: 'Hasar alırsan iptal olur',
+    returnBedCancelled: 'Hasar aldın! Yatağa dönüş iptal oldu.',
     saveBed: 'Yatakta Kaydet (3 sn)',
     savingBed: 'Yatak kaydediliyor...',
     bedSaved: 'Yatak kaydedildi!',
@@ -243,6 +252,9 @@ const DICTS: Record<LangCode, Translations> = {
     dragHint: 'Перетаскивайте кнопки по экрану',
     returnHome: 'К началу',
     returnBed: 'К кровати',
+    returningBed: 'Возврат к кровати...',
+    returnBedHint: 'При уроне отменится',
+    returnBedCancelled: 'Вы получили урон! Возврат отменён.',
     saveBed: 'Сохранить кровать (3с)',
     savingBed: 'Сохранение кровати...',
     bedSaved: 'Кровать сохранена!',
@@ -314,6 +326,9 @@ const DICTS: Record<LangCode, Translations> = {
     dragHint: 'Drag buttons anywhere on screen',
     returnHome: 'Return to Spawn',
     returnBed: 'Return to Bed',
+    returningBed: 'Returning to bed...',
+    returnBedHint: 'Cancels if you take damage',
+    returnBedCancelled: 'You took damage! Return cancelled.',
     saveBed: 'Save Bed (3s)',
     savingBed: 'Saving bed...',
     bedSaved: 'Bed saved!',

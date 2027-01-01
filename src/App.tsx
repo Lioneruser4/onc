@@ -29,6 +29,8 @@ import {
   X,
 } from 'lucide-react';
 import { testConnection } from './firebase/config';
+import { applyScreenRotation } from './game/screen';
+import { installTouchGuards } from './game/touchGuard';
 import {
   createPermanentClan,
   loadAllClans,
@@ -276,6 +278,9 @@ function VoxelGame() {
   const [hudPrefs, setHudPrefs] = useState<HudPreferences>(() => loadHudPrefs());
 
   const [bedSavingPct, setBedSavingPct] = useState<number | null>(null);
+  const [bedReturnPct, setBedReturnPct] = useState<number | null>(null);
+  const bedReturnTimerRef = useRef<number | null>(null);
+  const bedReturnActiveRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTick, setToastTick] = useState(0);
   const [nameDraft, setNameDraft] = useState(identity.name);
@@ -308,6 +313,8 @@ function VoxelGame() {
   // Auto fullscreen everywhere: Telegram Mini App + normal browsers (retry on first touch/click)
   useEffect(() => {
     initTelegramFullscreen();
+    const uninstallTouchGuards = installTouchGuards();
+    applyScreenRotation();
     let gestureDone = false;
     const onGesture = () => {
       if (gestureDone) return;
@@ -318,23 +325,30 @@ function VoxelGame() {
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         initTelegramFullscreen();
+        applyScreenRotation();
         syncTelegramSafeArea();
       }
     };
-    const onResize = () => syncTelegramSafeArea();
+    const onResize = () => {
+      applyScreenRotation();
+      syncTelegramSafeArea();
+    };
     window.addEventListener('pointerdown', onGesture, { once: true, passive: true });
     window.addEventListener('touchstart', onGesture, { once: true, passive: true });
     window.addEventListener('keydown', onGesture, { once: true });
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
+    window.addEventListener('screenrotationchange', onResize);
     return () => {
+      uninstallTouchGuards();
       window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('touchstart', onGesture);
       window.removeEventListener('keydown', onGesture);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
+      window.removeEventListener('screenrotationchange', onResize);
     };
   }, []);
 
@@ -911,6 +925,12 @@ function VoxelGame() {
         engine.applyKnockback(d.dirX, d.dirZ);
         sfx.playHit();
 
+        // Taking damage cancels the 5 second return-to-bed channel
+        if (bedReturnActiveRef.current) {
+          cancelBedReturn();
+          showToast(tRef.current.returnBedCancelled);
+        }
+
         if (nextHp <= 0) {
           hpRef.current = 100;
           setHp(100);
@@ -1471,6 +1491,44 @@ function VoxelGame() {
     showToast(tp ? tRef.current.thirdPersonOn : tRef.current.firstPersonOn);
   };
 
+  const cancelBedReturn = useCallback(() => {
+    if (bedReturnTimerRef.current !== null) {
+      window.clearInterval(bedReturnTimerRef.current);
+      bedReturnTimerRef.current = null;
+    }
+    bedReturnActiveRef.current = false;
+    setBedReturnPct(null);
+  }, []);
+
+  const startBedReturn = useCallback(() => {
+    cancelBedReturn();
+    bedReturnActiveRef.current = true;
+    const durationMs = 5000;
+    const started = Date.now();
+    setBedReturnPct(0);
+    bedReturnTimerRef.current = window.setInterval(() => {
+      const elapsed = Date.now() - started;
+      const pct = Math.min(100, Math.round((elapsed / durationMs) * 100));
+      setBedReturnPct(pct);
+      if (elapsed >= durationMs) {
+        if (bedReturnTimerRef.current !== null) {
+          window.clearInterval(bedReturnTimerRef.current);
+          bedReturnTimerRef.current = null;
+        }
+        bedReturnActiveRef.current = false;
+        setBedReturnPct(null);
+        const bed = homeBedRef.current;
+        if (bed.hasBed) {
+          engineRef.current?.spawnSafelyNear(bed.x, bed.y, bed.z);
+          showToast(tRef.current.returnBed);
+        } else {
+          engineRef.current?.teleportHome();
+          showToast(tRef.current.returnHome);
+        }
+      }
+    }, 100);
+  }, [cancelBedReturn, showToast]);
+
   const handleEnterWorld = () => {
     sfx.unlock();
     // Fullscreen must be requested inside this tap/click gesture
@@ -1489,10 +1547,10 @@ function VoxelGame() {
         setInLobby(false);
         return;
       }
-      eng.preloadStep(isTouch ? 3 : 4);
+      eng.preloadStep(isTouch ? 4 : 6);
       const pct = eng.getChunkLoadProgress();
       setLoadPct(Math.min(1, pct));
-      if (pct >= 0.92 || Date.now() - started > 3000) {
+      if (pct >= 1 || Date.now() - started > 20000) {
         loadingTimerRef.current = null;
         setLoadingWorld(false);
         setInLobby(false);
@@ -2026,6 +2084,21 @@ function VoxelGame() {
             </div>
           )}
 
+          {bedReturnPct !== null && (
+            <div className="mc-panel w-56 rounded-xl p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-white">
+                <span className="flex items-center gap-1.5">
+                  <Home className="h-4 w-4 text-sky-300" /> {t.returningBed}
+                </span>
+                <span className="font-mono-hud text-yellow-300">{Math.max(0, 5 - Math.floor((bedReturnPct / 100) * 5))}s</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-white/15">
+                <div className="h-full bg-sky-400 transition-all duration-100" style={{ width: `${bedReturnPct}%` }} />
+              </div>
+              <div className="text-center text-[10px] text-white/65">{t.returnBedHint}</div>
+            </div>
+          )}
+
           {stats.lookingAtBed && bedSavingPct === null && !anyModal && !editingHud && (
             <button
               type="button"
@@ -2517,14 +2590,8 @@ function VoxelGame() {
               <button
                 type="button"
                 onClick={() => {
-                  if (homeBed.hasBed) {
-                    engineRef.current?.spawnSafelyNear(homeBed.x, homeBed.y, homeBed.z);
-                    showToast(t.returnBed);
-                  } else {
-                    engineRef.current?.teleportHome();
-                    showToast(t.returnHome);
-                  }
                   setSettingsOpen(false);
+                  startBedReturn();
                 }}
                 className="mc-btn flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold text-white cursor-pointer"
               >

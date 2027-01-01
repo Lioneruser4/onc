@@ -153,6 +153,20 @@ function makeNameTagTexture(clanName: string, userName: string, speaking: boolea
   return tex;
 }
 
+// Shared avatar geometry and axe materials (all avatars reuse the same GPU buffers)
+const LEG_GEO = new THREE.BoxGeometry(0.24, 0.56, 0.24);
+const SHOE_GEO = new THREE.BoxGeometry(0.25, 0.14, 0.28);
+const BODY_GEO = new THREE.BoxGeometry(0.5, 0.68, 0.25);
+const SLEEVE_GEO = new THREE.BoxGeometry(0.22, 0.26, 0.22);
+const FORE_GEO = new THREE.BoxGeometry(0.21, 0.42, 0.21);
+const AXE_HANDLE_GEO = new THREE.BoxGeometry(0.07, 0.62, 0.07);
+const AXE_HEAD_GEO = new THREE.BoxGeometry(0.08, 0.24, 0.3);
+const AXE_EDGE_GEO = new THREE.BoxGeometry(0.06, 0.2, 0.08);
+const HEAD_GEO = new THREE.BoxGeometry(0.48, 0.48, 0.48);
+const AXE_WOOD_MAT = new THREE.MeshLambertMaterial({ color: 0x7c532d });
+const AXE_STEEL_MAT = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+const AXE_EDGE_MAT = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+
 export class MinecraftAvatar {
   readonly root = new THREE.Group();
   readonly headGroup = new THREE.Group();
@@ -202,9 +216,8 @@ export class MinecraftAvatar {
     this.disposables.push(this.faceTex, this.skinMat, this.hairMat, this.faceMat, this.shirtMat, this.pantsMat, this.shoeMat);
 
     // Legs
-    const legGeo = new THREE.BoxGeometry(0.24, 0.56, 0.24);
-    const shoeGeo = new THREE.BoxGeometry(0.25, 0.14, 0.28);
-    this.disposables.push(legGeo, shoeGeo);
+    const legGeo = LEG_GEO;
+    const shoeGeo = SHOE_GEO;
 
     this.leftLegPivot.position.set(-0.13, 0.68, 0);
     const lLeg = new THREE.Mesh(legGeo, this.pantsMat);
@@ -222,16 +235,14 @@ export class MinecraftAvatar {
     this.root.add(this.leftLegPivot, this.rightLegPivot);
 
     // Torso
-    const bodyGeo = new THREE.BoxGeometry(0.5, 0.68, 0.25);
-    this.disposables.push(bodyGeo);
+    const bodyGeo = BODY_GEO;
     const body = new THREE.Mesh(bodyGeo, this.shirtMat);
     body.position.set(0, 1.02, 0);
     this.root.add(body);
 
     // Arms
-    const sleeveGeo = new THREE.BoxGeometry(0.22, 0.26, 0.22);
-    const foreGeo = new THREE.BoxGeometry(0.21, 0.42, 0.21);
-    this.disposables.push(sleeveGeo, foreGeo);
+    const sleeveGeo = SLEEVE_GEO;
+    const foreGeo = FORE_GEO;
 
     this.leftArmPivot.position.set(-0.37, 1.28, 0);
     const lSleeve = new THREE.Mesh(sleeveGeo, this.shirtMat);
@@ -247,13 +258,12 @@ export class MinecraftAvatar {
     rFore.position.y = -0.4;
 
     // 3D Minecraft Axe held in every player's right hand
-    const axeHandleGeo = new THREE.BoxGeometry(0.07, 0.62, 0.07);
-    const axeHeadGeo = new THREE.BoxGeometry(0.08, 0.24, 0.3);
-    const axeEdgeGeo = new THREE.BoxGeometry(0.06, 0.2, 0.08);
-    const woodMat = new THREE.MeshLambertMaterial({ color: 0x7c532d });
-    const steelMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
-    const edgeMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
-    this.disposables.push(axeHandleGeo, axeHeadGeo, axeEdgeGeo, woodMat, steelMat, edgeMat);
+    const axeHandleGeo = AXE_HANDLE_GEO;
+    const axeHeadGeo = AXE_HEAD_GEO;
+    const axeEdgeGeo = AXE_EDGE_GEO;
+    const woodMat = AXE_WOOD_MAT;
+    const steelMat = AXE_STEEL_MAT;
+    const edgeMat = AXE_EDGE_MAT;
     const axeGroup = new THREE.Group();
     const axeHandle = new THREE.Mesh(axeHandleGeo, woodMat);
     axeHandle.position.set(0, 0.14, 0);
@@ -268,8 +278,7 @@ export class MinecraftAvatar {
     this.root.add(this.leftArmPivot, this.rightArmPivot);
 
     // Head
-    const headGeo = new THREE.BoxGeometry(0.48, 0.48, 0.48);
-    this.disposables.push(headGeo);
+    const headGeo = HEAD_GEO;
     const headMats = [this.skinMat, this.skinMat, this.hairMat, this.skinMat, this.faceMat, this.hairMat];
     const head = new THREE.Mesh(headGeo, headMats);
     head.position.y = 0.24;

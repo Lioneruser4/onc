@@ -71,14 +71,13 @@ export function syncTelegramSafeArea(): void {
     const botSafe = Math.max(tg.safeAreaInset?.bottom ?? 0, tg.contentSafeAreaInset?.bottom ?? 0);
     const leftSafe = Math.max(tg.safeAreaInset?.left ?? 0, tg.contentSafeAreaInset?.left ?? 0);
     const rightSafe = Math.max(tg.safeAreaInset?.right ?? 0, tg.contentSafeAreaInset?.right ?? 0);
-    // In Telegram Mini App fullscreen mode, native Close / More capsule sits ~48–60px from top
-    const minTop = tg.initData || tg.isFullscreen ? 58 : 12;
-    root.style.setProperty('--tg-top-inset', `${Math.max(minTop, topSafe + 8)}px`);
+    // Keep HUD buttons at the very top edge (just below the phone safe area)
+    root.style.setProperty('--tg-top-inset', `${Math.max(4, topSafe + 2)}px`);
     root.style.setProperty('--tg-bottom-inset', `${Math.max(10, botSafe)}px`);
     root.style.setProperty('--tg-left-inset', `${Math.max(10, leftSafe)}px`);
     root.style.setProperty('--tg-right-inset', `${Math.max(10, rightSafe)}px`);
   } else {
-    root.style.setProperty('--tg-top-inset', '12px');
+    root.style.setProperty('--tg-top-inset', '4px');
     root.style.setProperty('--tg-bottom-inset', '12px');
     root.style.setProperty('--tg-left-inset', '12px');
     root.style.setProperty('--tg-right-inset', '12px');
@@ -86,6 +85,11 @@ export function syncTelegramSafeArea(): void {
 }
 
 export function tryLockLandscape(): void {
+  try {
+    window.Telegram?.WebApp?.lockOrientation?.();
+  } catch {
+    // Older Telegram clients do not support orientation lock
+  }
   try {
     const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
     if (orient && typeof orient.lock === 'function') {

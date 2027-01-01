@@ -9,6 +9,7 @@ import {
   Pickaxe,
 } from 'lucide-react';
 import type { HudPreferences, WidgetPos } from '../game/hudPrefs';
+import { screenDeltaToGame, screenToGamePercent } from '../game/screen';
 
 interface TouchPadProps {
   prefs: HudPreferences;
@@ -54,10 +55,8 @@ export function TouchPad({
 
   const handleDragMove = (e: React.PointerEvent) => {
     if (!editing || !dragRef.current) return;
-    const pos: WidgetPos = {
-      x: clampPct((e.clientX / window.innerWidth) * 100),
-      y: clampPct((e.clientY / window.innerHeight) * 100),
-    };
+    const p = screenToGamePercent(e.clientX, e.clientY);
+    const pos: WidgetPos = { x: clampPct(p.x), y: clampPct(p.y) };
     onUpdatePrefs({ [dragRef.current]: pos } as Partial<HudPreferences>);
   };
 
@@ -72,8 +71,9 @@ export function TouchPad({
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const maxR = rect.width * 0.36;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+    const raw = screenDeltaToGame(clientX - cx, clientY - cy);
+    let dx = raw.x;
+    let dy = raw.y;
     const dist = Math.hypot(dx, dy);
     if (dist > maxR) {
       dx = (dx / dist) * maxR;

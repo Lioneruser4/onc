@@ -22,6 +22,7 @@ import {
 import type { ChunkDeltaMap } from '../firebase/worldStore';
 import type { FlagRecord, SignRecord, ToolTier } from '../game/economy';
 import { isTouchDevice } from '../game/telegram';
+import { screenDeltaToGame } from '../game/screen';
 import { sfx } from '../game/sound';
 
 export type TimeOfDay = 'day' | 'dusk' | 'night';
@@ -143,7 +144,7 @@ const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
 const REACH_DISTANCE = 7.5;
 const CHUNK_CULL_PAD = 14;
-const MAX_VISIBLE_AVATARS = 64;
+const MAX_VISIBLE_AVATARS = 20;
 
 function detectSoftwareWebGL(renderer: THREE.WebGLRenderer): boolean {
   try {
@@ -271,8 +272,11 @@ export class VoxelEngine {
   private totalBuiltChunks = 0;
   private resizeObserver: ResizeObserver;
   private activeTouchLookId: number | null = null;
+  private readonly lookTouchIds = new Set<number>();
   private lastTouchX = 0;
   private lastTouchY = 0;
+  private renderScale = 1;
+  private lowFpsStreak = 0;
   private readonly nearbyLights: Array<{ src: LightSourcePos; distSq: number }> = [];
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks, initialIdentity?: { playerId: string; name: string; clanName: string }) {
@@ -301,9 +305,7 @@ export class VoxelEngine {
     });
     this.isSoftwareGl = detectSoftwareWebGL(this.renderer);
     // Max FPS: render at native 1x on phones so big builds never lag
-    const maxDpr = isTouchDevice() ? 1 : 1.25;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr));
-    this.renderer.setSize(w, h);
+    this.applyPixelRatio(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
@@ -357,8 +359,9 @@ export class VoxelEngine {
 
     // Pooled dynamic point lights for player-placed torches, lanterns, glowstone, lamps
     for (let i = 0; i < this.maxPointLights; i++) {
+      // Keep all pooled lights visible at zero intensity so the shader never recompiles
       const pl = new THREE.PointLight(0xffb85c, 0, 16, 1.6);
-      pl.visible = false;
+      pl.visible = true;
       this.scene.add(pl);
       this.lightPool.push(pl);
     }
@@ -552,16 +555,24 @@ export class VoxelEngine {
   }
 
   private buildClouds(): void {
-    const cloudMat = this.cloudMat;
+    // One instanced draw call for all clouds (many fewer draw calls on phones)
     const geo = new THREE.BoxGeometry(1, 2.4, 1);
+    const clouds = new THREE.InstancedMesh(geo, this.cloudMat, 18);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const p = new THREE.Vector3();
+    const s = new THREE.Vector3();
     for (let i = 0; i < 18; i++) {
       const w = 14 + (i % 4) * 8;
       const d = 10 + ((i * 3) % 4) * 6;
-      const cloud = new THREE.Mesh(geo, cloudMat);
-      cloud.scale.set(w, 1, d);
-      cloud.position.set(((i * 37) % 240) - 120, 66 + (i % 3) * 4, ((i * 53) % 240) - 120);
-      this.cloudGroup.add(cloud);
+      p.set(((i * 37) % 240) - 120, 66 + (i % 3) * 4, ((i * 53) % 240) - 120);
+      s.set(w, 1, d);
+      m.compose(p, q, s);
+      clouds.setMatrixAt(i, m);
     }
+    clouds.instanceMatrix.needsUpdate = true;
+    clouds.frustumCulled = false;
+    this.cloudGroup.add(clouds);
     this.scene.add(this.cloudGroup);
   }
 
@@ -802,7 +813,8 @@ export class VoxelEngine {
         pl.distance = def?.lightDistance ?? 15;
         pl.visible = true;
       } else {
-        pl.visible = false;
+        pl.intensity = 0;
+        pl.visible = true;
       }
     }
   }
@@ -1695,7 +1707,7 @@ export class VoxelEngine {
   public getChunkLoadProgress(): number {
     const pcx = Math.floor(this.pos.x / CHUNK_SIZE);
     const pcz = Math.floor(this.pos.z / CHUNK_SIZE);
-    const radius = Math.min(this.renderDistance, 6);
+    const radius = this.renderDistance;
     const rSq = radius * radius;
     let total = 0;
     let built = 0;
@@ -1773,16 +1785,16 @@ export class VoxelEngine {
 
   private onTouchStart = (e: TouchEvent): void => {
     if (this.controlsSuspended) return;
-    // Keep the current look finger if it is still down
-    if (this.activeTouchLookId !== null) {
-      for (let i = 0; i < e.touches.length; i++) {
-        if (e.touches[i].identifier === this.activeTouchLookId) return;
-      }
-      this.activeTouchLookId = null;
+    // Stop Safari pinch-zoom / scroll gestures so every finger reaches the game
+    e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      this.lookTouchIds.add(e.changedTouches[i].identifier);
     }
+    if (this.activeTouchLookId !== null && this.lookTouchIds.has(this.activeTouchLookId)) return;
+    this.activeTouchLookId = null;
     // Any finger on the free view area rotates the camera, also while other
-    // fingers hold move / break / place / jump buttons.
-    const t = e.changedTouches[0] ?? e.touches[0] ?? null;
+    // fingers hold move / jump / break / place buttons.
+    const t = e.changedTouches[0] ?? null;
     if (t) {
       this.activeTouchLookId = t.identifier;
       this.lastTouchX = t.clientX;
@@ -1792,16 +1804,18 @@ export class VoxelEngine {
 
   private onTouchMove = (e: TouchEvent): void => {
     if (this.controlsSuspended || this.activeTouchLookId === null) return;
+    e.preventDefault();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === this.activeTouchLookId) {
-        const dx = t.clientX - this.lastTouchX;
-        const dy = t.clientY - this.lastTouchY;
+        const rawDx = t.clientX - this.lastTouchX;
+        const rawDy = t.clientY - this.lastTouchY;
         this.lastTouchX = t.clientX;
         this.lastTouchY = t.clientY;
+        const delta = screenDeltaToGame(rawDx, rawDy);
         const sens = 0.0046 * this.lookSensitivity;
-        this.yaw -= dx * sens;
-        this.pitch -= dy * sens;
+        this.yaw -= delta.x * sens;
+        this.pitch -= delta.y * sens;
         const limit = Math.PI * 0.49;
         if (this.pitch > limit) this.pitch = limit;
         if (this.pitch < -limit) this.pitch = -limit;
@@ -1810,22 +1824,23 @@ export class VoxelEngine {
   };
 
   private onTouchEnd = (e: TouchEvent): void => {
-    let ended = false;
     for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === this.activeTouchLookId) {
-        ended = true;
-        break;
-      }
+      this.lookTouchIds.delete(e.changedTouches[i].identifier);
     }
-    if (!ended) return;
+    if (this.activeTouchLookId === null || this.lookTouchIds.has(this.activeTouchLookId)) return;
+    // The active look finger lifted: hand over only to another finger that is on the canvas
     this.activeTouchLookId = null;
-    // Another finger is still on the view area: keep rotating with it
-    for (let i = 0; i < e.touches.length; i++) {
-      const t = e.touches[i];
-      this.activeTouchLookId = t.identifier;
-      this.lastTouchX = t.clientX;
-      this.lastTouchY = t.clientY;
-      break;
+    for (const id of this.lookTouchIds) {
+      for (let i = 0; i < e.touches.length; i++) {
+        const t = e.touches[i];
+        if (t.identifier === id) {
+          this.activeTouchLookId = id;
+          this.lastTouchX = t.clientX;
+          this.lastTouchY = t.clientY;
+          break;
+        }
+      }
+      if (this.activeTouchLookId !== null) break;
     }
   };
 
@@ -1837,10 +1852,19 @@ export class VoxelEngine {
     dom.addEventListener('mousedown', this.onMouseDown);
     dom.addEventListener('contextmenu', this.onContextMenu);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
-    dom.addEventListener('touchstart', this.onTouchStart, { passive: true });
-    dom.addEventListener('touchmove', this.onTouchMove, { passive: true });
+    dom.addEventListener('touchstart', this.onTouchStart, { passive: false });
+    dom.addEventListener('touchmove', this.onTouchMove, { passive: false });
     dom.addEventListener('touchend', this.onTouchEnd, { passive: true });
     dom.addEventListener('touchcancel', this.onTouchEnd, { passive: true });
+  }
+
+  private applyPixelRatio(w?: number, h?: number): void {
+    const maxDpr = isTouchDevice() ? 1 : 1.25;
+    const base = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr);
+    this.renderer.setPixelRatio(base * this.renderScale);
+    const cw = w ?? Math.max(1, this.container.clientWidth);
+    const ch = h ?? Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(cw, ch);
   }
 
   private handleResize(): void {
@@ -1900,7 +1924,7 @@ export class VoxelEngine {
     }
     if (this.dirtyQueue.length > 0) {
       // Stagger chunk rebuilds so mobile FPS stays silky smooth!
-      const budget = this.isSoftwareGl || this.currentFps < 30 ? 1 : 2;
+      const budget = this.isSoftwareGl || this.currentFps < 50 ? 1 : 2;
       this.flushDirtyQueue(budget);
     }
 
@@ -1986,6 +2010,20 @@ export class VoxelEngine {
       this.fpsAccum = 0;
       this.fpsFrames = 0;
       this.statsTimer = 0;
+      // If the phone is really GPU-bound, lower the render resolution a bit
+      if (!this.isSoftwareGl) {
+        if (this.currentFps < 26) {
+          this.lowFpsStreak++;
+          if (this.lowFpsStreak >= 4 && this.renderScale > 0.6) {
+            this.renderScale = Math.max(0.6, this.renderScale - 0.2);
+            this.lowFpsStreak = 0;
+            this.applyPixelRatio();
+            this.handleResize();
+          }
+        } else {
+          this.lowFpsStreak = 0;
+        }
+      }
       const bed = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.BED
         ? { x: this.currentTarget.x, y: this.currentTarget.y, z: this.currentTarget.z }
         : null;
