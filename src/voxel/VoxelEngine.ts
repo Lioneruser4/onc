@@ -307,6 +307,11 @@ export class VoxelEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
+    // Block browser pinch-zoom / gestures so multi-finger touches all reach the game
+    this.renderer.domElement.style.setProperty('touch-action', 'none');
+    this.renderer.domElement.style.setProperty('user-select', 'none');
+    this.renderer.domElement.style.setProperty('-webkit-user-select', 'none');
+    this.renderer.domElement.style.setProperty('-webkit-touch-callout', 'none');
     container.appendChild(this.renderer.domElement);
 
     // Subtle RoomEnvironment for balanced material lighting
@@ -1768,13 +1773,20 @@ export class VoxelEngine {
 
   private onTouchStart = (e: TouchEvent): void => {
     if (this.controlsSuspended) return;
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      const t = e.changedTouches[i];
-      if (t.clientX > window.innerWidth * 0.35 && this.activeTouchLookId === null) {
-        this.activeTouchLookId = t.identifier;
-        this.lastTouchX = t.clientX;
-        this.lastTouchY = t.clientY;
+    // Keep the current look finger if it is still down
+    if (this.activeTouchLookId !== null) {
+      for (let i = 0; i < e.touches.length; i++) {
+        if (e.touches[i].identifier === this.activeTouchLookId) return;
       }
+      this.activeTouchLookId = null;
+    }
+    // Any finger on the free view area rotates the camera, also while other
+    // fingers hold move / break / place / jump buttons.
+    const t = e.changedTouches[0] ?? e.touches[0] ?? null;
+    if (t) {
+      this.activeTouchLookId = t.identifier;
+      this.lastTouchX = t.clientX;
+      this.lastTouchY = t.clientY;
     }
   };
 
@@ -1798,10 +1810,22 @@ export class VoxelEngine {
   };
 
   private onTouchEnd = (e: TouchEvent): void => {
+    let ended = false;
     for (let i = 0; i < e.changedTouches.length; i++) {
       if (e.changedTouches[i].identifier === this.activeTouchLookId) {
-        this.activeTouchLookId = null;
+        ended = true;
+        break;
       }
+    }
+    if (!ended) return;
+    this.activeTouchLookId = null;
+    // Another finger is still on the view area: keep rotating with it
+    for (let i = 0; i < e.touches.length; i++) {
+      const t = e.touches[i];
+      this.activeTouchLookId = t.identifier;
+      this.lastTouchX = t.clientX;
+      this.lastTouchY = t.clientY;
+      break;
     }
   };
 

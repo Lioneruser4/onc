@@ -10,6 +10,7 @@ import {
   Heart,
   Home,
   Maximize2,
+  Menu,
   MessageSquare,
   Mic,
   MicOff,
@@ -262,6 +263,7 @@ function VoxelGame() {
   const [chatOpen, setChatOpen] = useState(false);
   const [outfitOpen, setOutfitOpen] = useState(false);
   const [marketOpen, setMarketOpen] = useState(false);
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [activeChestKey, setActiveChestKey] = useState<string | null>(null);
   const [activeSignCoords, setActiveSignCoords] = useState<{ wx: number; wy: number; wz: number } | null>(null);
   const [editingHud, setEditingHud] = useState(false);
@@ -1662,6 +1664,7 @@ function VoxelGame() {
     Boolean(activeSignCoords);
 
   const openModalExclusive = (target: 'catalog' | 'market' | 'clan' | 'chat' | 'outfit' | 'settings') => {
+    setQuickMenuOpen(false);
     setCatalogOpen(target === 'catalog' ? (v) => !v : false);
     setMarketOpen(target === 'market' ? (v) => !v : false);
     setClanOpen(target === 'clan' ? (v) => !v : false);
@@ -1851,13 +1854,21 @@ function VoxelGame() {
 
           <button
             type="button"
-            onClick={() => openModalExclusive('market')}
-            title="Market"
-            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
-              marketOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
+            onClick={() => setQuickMenuOpen((v) => !v)}
+            title="Market / Chat / Mic"
+            className={`relative flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              quickMenuOpen || marketOpen || chatOpen || micOn
+                ? 'bg-white/15 text-amber-300'
+                : 'text-white/85 hover:bg-white/10'
             }`}
           >
-            <ShoppingBag className="h-4 w-4" />
+            <Menu className="h-4 w-4" />
+            {unreadChat > 0 && !chatOpen && (
+              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500" />
+            )}
+            {micOn && (
+              <span className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
           </button>
 
           <button
@@ -1869,31 +1880,6 @@ function VoxelGame() {
             }`}
           >
             <Shield className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openModalExclusive('chat')}
-            title={`${t.chat} (T)`}
-            className={`relative flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
-              chatOpen ? 'bg-white/15 text-sky-300' : 'text-white/85 hover:bg-white/10'
-            }`}
-          >
-            <MessageSquare className="h-4 w-4" />
-            {unreadChat > 0 && (
-              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleToggleMic()}
-            title={micOn ? t.micOn : t.micOff}
-            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
-              micOn ? 'bg-emerald-600/35 text-emerald-300' : 'text-white/75 hover:bg-white/10'
-            }`}
-          >
-            {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
           </button>
 
           <button
@@ -1938,6 +1924,60 @@ function VoxelGame() {
             <Settings className="h-4 w-4" />
           </button>
         </div>
+      )}
+
+      {/* Single-button Market / Chat / Mic quick menu */}
+      {!inLobby && quickMenuOpen && (
+        <>
+          <button
+            type="button"
+            aria-label="Bağla"
+            className="fixed inset-0 z-20 cursor-default"
+            onClick={() => setQuickMenuOpen(false)}
+          />
+          <div
+            className="fixed z-30 flex flex-col gap-1 rounded-xl border border-white/15 bg-[#12161c]/95 p-1.5 shadow-xl"
+            style={{
+              top: 'calc(var(--tg-top-inset, 12px) + 44px)',
+              right: 'var(--tg-right-inset, 12px)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => openModalExclusive('market')}
+              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-colors ${
+                marketOpen ? 'bg-white/15 text-amber-300' : 'text-white/90 hover:bg-white/10'
+              }`}
+            >
+              <ShoppingBag className="h-4 w-4" /> Market
+            </button>
+            <button
+              type="button"
+              onClick={() => openModalExclusive('chat')}
+              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-colors ${
+                chatOpen ? 'bg-white/15 text-sky-300' : 'text-white/90 hover:bg-white/10'
+              }`}
+            >
+              <MessageSquare className="h-4 w-4" /> {t.chat}
+              {unreadChat > 0 && (
+                <span className="ml-auto h-2 w-2 rounded-full bg-red-500" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setQuickMenuOpen(false);
+                void handleToggleMic();
+              }}
+              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-colors ${
+                micOn ? 'bg-emerald-600/35 text-emerald-300' : 'text-white/90 hover:bg-white/10'
+              }`}
+            >
+              {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+              {micOn ? t.micOn : t.micOff}
+            </button>
+          </div>
+        </>
       )}
 
       {/* HUD Editor Top Banner */}
@@ -2017,11 +2057,18 @@ function VoxelGame() {
           )}
 
           {toast && <div className="mc-panel rounded-md px-3 py-1 text-xs font-semibold text-white">{toast}</div>}
+        </div>
+      )}
 
-          {/* 100 HP Bar */}
-          <div className="flex items-center gap-1.5 rounded-full bg-black/65 border border-white/15 px-2.5 py-0.5">
+      {/* 100 HP Bar at the top center */}
+      {!inLobby && (
+        <div
+          className="pointer-events-none fixed left-1/2 z-20 -translate-x-1/2"
+          style={{ top: 'var(--tg-top-inset, 12px)' }}
+        >
+          <div className="flex items-center gap-1.5 rounded-full bg-black/65 border border-white/15 px-2.5 py-1">
             <Heart className="h-3.5 w-3.5 text-red-500 fill-red-500 shrink-0" />
-            <div className="w-28 sm:w-36 h-2 rounded-full bg-white/15 overflow-hidden">
+            <div className="w-24 sm:w-36 h-2 rounded-full bg-white/15 overflow-hidden">
               <div
                 className="h-full transition-all duration-150 rounded-full"
                 style={{
