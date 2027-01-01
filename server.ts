@@ -174,7 +174,7 @@ async function startServer() {
           const anchor = pool[pool.length - 1];
           const onMountain = anchor.y >= 34;
           const angle = Math.random() * Math.PI * 2;
-          const dist = onMountain ? 50 + Math.random() * 50 : 15 + Math.random() * 10;
+          const dist = 150;
           spawnX = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.x + Math.cos(angle) * dist) + 0.5));
           spawnZ = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.z + Math.sin(angle) * dist) + 0.5));
           spawnAnchor = { x: anchor.x, y: anchor.y, z: anchor.z, onMountain };
@@ -319,7 +319,7 @@ async function startServer() {
       if (victim.deadUntil && now < victim.deadUntil) return;
       if (now - victim.lastHitAt < 260) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
-      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 44.0 : 36.0;
+      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 22.0 : 18.0;
       if (dist > maxAttackDist) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));

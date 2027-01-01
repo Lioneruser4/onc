@@ -61,8 +61,28 @@ export class ProximityVoiceManager {
     return !this.muted;
   }
 
+  private ensureAudioContext(): AudioContext {
+    if (!this.audioCtx) {
+      const AudioContextCtor =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.audioCtx = new AudioContextCtor();
+    }
+    return this.audioCtx;
+  }
+
+  public async resumeAudio(): Promise<void> {
+    if (this.audioCtx?.state !== 'suspended') return;
+    try {
+      await this.audioCtx.resume();
+    } catch (err) {
+      console.error('Could not resume voice playback.', err);
+    }
+  }
+
   private async enable(): Promise<boolean> {
     try {
+      const audioCtx = this.ensureAudioContext();
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
       this.localStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -70,10 +90,6 @@ export class ProximityVoiceManager {
           autoGainControl: true,
         },
       });
-      this.audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
-      if (this.audioCtx.state === 'suspended') {
-        await this.audioCtx.resume();
-      }
       this.enabled = true;
       this.muted = false;
       return true;
@@ -117,29 +133,30 @@ export class ProximityVoiceManager {
       const stream = e.streams[0];
       if (!stream) return;
       audioEl.srcObject = stream;
-      if (this.audioCtx) {
-        try {
-          if (this.audioCtx.state === 'suspended') void this.audioCtx.resume();
-          const source = this.audioCtx.createMediaStreamSource(stream);
-          const filter = this.audioCtx.createBiquadFilter();
-          filter.type = 'lowpass';
-          filter.frequency.value = 18000;
-          filter.Q.value = 0.7;
+      try {
+        const audioCtx = this.ensureAudioContext();
+        if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
+        const source = audioCtx.createMediaStreamSource(stream);
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 18000;
+        filter.Q.value = 0.7;
 
-          const gain = this.audioCtx.createGain();
-          gain.gain.value = 0;
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0;
 
-          source.connect(filter);
-          filter.connect(gain);
-          gain.connect(this.audioCtx.destination);
-          audioEl.volume = 0; // Routed exclusively through Web Audio filter+gain pipeline
+        source.connect(filter);
+        filter.connect(gain);
+        gain.connect(audioCtx.destination);
+        audioEl.volume = 0;
 
-          node.source = source;
-          node.filter = filter;
-          node.gain = gain;
-        } catch {
-          audioEl.volume = 0.6;
-        }
+        node.source = source;
+        node.filter = filter;
+        node.gain = gain;
+      } catch (err) {
+        audioEl.pause();
+        audioEl.volume = 0;
+        console.error('Could not set up spatial voice audio.', err);
       }
     };
 
@@ -166,9 +183,10 @@ export class ProximityVoiceManager {
     if (!data) return;
     if (!this.audioCtx) {
       try {
-        this.audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
-      } catch {
-        // Ignore
+        this.ensureAudioContext();
+      } catch (err) {
+        console.error('Could not initialize voice audio.', err);
+        return;
       }
     }
     const node = this.ensurePeer(fromSocketId);

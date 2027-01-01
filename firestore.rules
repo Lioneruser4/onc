@@ -159,9 +159,10 @@ service cloud.firestore {
       allow get, list: if true;
       allow create, update: if objKey is string && objKey.matches('^[a-zA-Z0-9_,-]{1,64}$')
         && incoming().keys().hasAll(['kind', 'payloadJson', 'updatedAt'])
-        && incoming().keys().hasOnly(['kind', 'payloadJson', 'updatedAt'])
+        && incoming().keys().hasOnly(['kind', 'payloadJson', 'updatedBy', 'updatedAt'])
         && incoming().kind in ['chest', 'sign', 'flag']
         && incoming().payloadJson is string && incoming().payloadJson.size() <= 8000
+        && (!('updatedBy' in incoming()) || (incoming().updatedBy is string && incoming().updatedBy.size() <= 48))
         && incoming().updatedAt == request.time;
       allow delete: if false;
     }

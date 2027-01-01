@@ -143,7 +143,7 @@ const GRAVITY = 26;
 const JUMP_VEL = 9.0;
 const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
-const REACH_DISTANCE = 5.2;
+const REACH_DISTANCE = 2.6;
 const CHUNK_CULL_PAD = 14;
 const MAX_VISIBLE_AVATARS = 20;
 
@@ -416,6 +416,7 @@ export class VoxelEngine {
     window.addEventListener('resize', this.onViewportResize);
     window.addEventListener('orientationchange', this.onViewportResize);
     document.addEventListener('fullscreenchange', this.onViewportResize);
+    window.visualViewport?.addEventListener('resize', this.onViewportResize);
     this.bindEvents();
 
     this.lastTime = performance.now();
@@ -887,7 +888,7 @@ export class VoxelEngine {
     let nz = 0;
     let dist = 0;
 
-    const maxReach = this.ownerMode ? 13.0 : REACH_DISTANCE;
+    const maxReach = this.ownerMode ? 6.5 : REACH_DISTANCE;
     for (let i = 0; i < 64 && dist <= maxReach; i++) {
       const id = this.world.getBlock(x, y, z);
       if (id !== BLOCK_ID.AIR) {
@@ -1097,7 +1098,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = this.ownerMode ? 40.0 : 32.0;
+    let bestDist = this.ownerMode ? 22.0 : 18.0;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {
@@ -1545,9 +1546,7 @@ export class VoxelEngine {
     return { x: this.pos.x, y: this.pos.y, z: this.pos.z };
   }
 
-  // Terrain-aware spawn near another player:
-  // - If anchor is NOT on a mountain: 15–25 blocks away on safe ground
-  // - If anchor IS on a mountain (y >= 34): 50–100 blocks away around the mountain base
+  // Find a safe terrain spawn 150 blocks away from the nearby player.
   public spawnNearPlayer(
     ax: number,
     ay: number,
@@ -1557,8 +1556,8 @@ export class VoxelEngine {
     const MOUNTAIN_Y = 34;
     const anchorTerrainH = getTerrainHeight(Math.floor(ax), Math.floor(az));
     const onMountain = Boolean(forceMountain) || ay >= MOUNTAIN_Y || anchorTerrainH >= MOUNTAIN_Y;
-    const minR = onMountain ? 50 : 15;
-    const maxR = onMountain ? 100 : 25;
+    const minR = 150;
+    const maxR = 150;
 
     let best: { x: number; y: number; z: number; score: number } | null = null;
     const samples = onMountain ? 64 : 40;
@@ -1592,7 +1591,6 @@ export class VoxelEngine {
       let score = th < MOUNTAIN_Y ? 100 : 20;
       score -= Math.abs(th - GROUND_Y) * 1.4;
       if (groundY === th) score += 12;
-      if (!onMountain) score -= Math.abs(dist - 20) * 0.5;
       if (!best || score > best.score) {
         best = { x: wx + 0.5, y: spawnY + 0.05, z: wz + 0.5, score };
       }
@@ -1601,7 +1599,7 @@ export class VoxelEngine {
     if (best) {
       this.pos.set(best.x, best.y, best.z);
     } else {
-      const fallbackDist = onMountain ? 68 : 20;
+      const fallbackDist = 150;
       const fx = Math.max(WORLD_MIN_X + 6, Math.min(WORLD_MAX_X - 6, Math.floor(ax + fallbackDist)));
       const fz = Math.max(WORLD_MIN_Z + 6, Math.min(WORLD_MAX_Z - 6, Math.floor(az)));
       this.pos.set(fx + 0.5, getTerrainHeight(fx, fz) + 1.05, fz + 0.5);
@@ -1672,6 +1670,13 @@ export class VoxelEngine {
     this.pos.set(ix + 0.5, topY + 0.05, iz + 0.5);
     this.vel.set(0, 0, 0);
     this.updateCameraTransform();
+  }
+
+  public spawnAwayFromCurrent(distance: number): void {
+    const angle = Math.random() * Math.PI * 2;
+    const x = Math.max(WORLD_MIN_X + 8, Math.min(WORLD_MAX_X - 8, this.pos.x + Math.cos(angle) * distance));
+    const z = Math.max(WORLD_MIN_Z + 8, Math.min(WORLD_MAX_Z - 8, this.pos.z + Math.sin(angle) * distance));
+    this.spawnSafelyNear(x, getTerrainHeight(x, z) + 1, z);
   }
 
   private pickTargetBlock(): void {
@@ -2240,6 +2245,7 @@ export class VoxelEngine {
     window.removeEventListener('resize', this.onViewportResize);
     window.removeEventListener('orientationchange', this.onViewportResize);
     document.removeEventListener('fullscreenchange', this.onViewportResize);
+    window.visualViewport?.removeEventListener('resize', this.onViewportResize);
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
 

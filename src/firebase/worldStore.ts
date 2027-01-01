@@ -160,39 +160,70 @@ export function saveLocalProfile(profile: PlayerProfile): void {
   }
 }
 
-// Account world chunks take precedence over the legacy shared world.
-export async function loadPlayerWorldChunks(playerId: string): Promise<ChunkDeltaMap> {
-  const path = `players/${playerId}/world_chunks`;
+function timestampMillis(value: unknown): number {
+  if (value && typeof value === 'object' && 'toMillis' in value && typeof value.toMillis === 'function') {
+    return value.toMillis();
+  }
+  return 0;
+}
+
+// Migrate account-specific chunks created by older clients into one canonical world.
+export async function loadSharedChunks(playerId: string): Promise<ChunkDeltaMap> {
+  const path = 'shared_chunks';
   try {
-    const [legacySnap, playerSnap] = await Promise.all([
-      getDocs(collection(db, 'shared_chunks')),
-      getDocs(collection(db, 'players', playerId, 'world_chunks')),
-    ]);
+    const sharedSnap = await getDocs(collection(db, path));
+    const playerSnap = await getDocs(collection(db, 'players', playerId, 'world_chunks')).catch((err) => {
+      console.error('Could not read legacy account world chunks; using the shared world.', err);
+      return null;
+    });
+    const chunks = new Map<string, { data: Record<string, unknown>; updatedAt: number; fromPlayer: boolean }>();
+    sharedSnap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      if (typeof data.encodedDeltas === 'string') {
+        chunks.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: false });
+      }
+    });
+    playerSnap?.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      const current = chunks.get(docSnap.id);
+      if (typeof data.encodedDeltas === 'string' && (!current || timestampMillis(data.updatedAt) >= current.updatedAt)) {
+        chunks.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: true });
+      }
+    });
+
     const result: ChunkDeltaMap = {};
-    legacySnap.forEach((docSnap) => {
-      const data = docSnap.data();
-      if (typeof data.encodedDeltas === 'string') {
-        result[docSnap.id] = data.encodedDeltas;
-      }
+    const migrated = Array.from(chunks.entries()).filter(([, chunk]) => chunk.fromPlayer);
+    chunks.forEach(({ data }, key) => {
+      result[key] = data.encodedDeltas as string;
     });
-    playerSnap.forEach((docSnap) => {
-      const data = docSnap.data();
-      if (typeof data.encodedDeltas === 'string') {
-        result[docSnap.id] = data.encodedDeltas;
+
+    try {
+      for (let offset = 0; offset < migrated.length; offset += 450) {
+        const batch = writeBatch(db);
+        for (const [key, chunk] of migrated.slice(offset, offset + 450)) {
+          batch.set(doc(db, path, key), {
+            ...chunk.data,
+            updatedBy: playerId.slice(0, 48),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
       }
-    });
+    } catch (err) {
+      console.error('Could not migrate legacy account chunks into the shared world.', err);
+    }
     return result;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
-export async function savePlayerWorldChunks(
+export async function saveSharedDirtyChunks(
   playerId: string,
   dirtyChunks: Map<string, Map<number, number>>,
 ): Promise<void> {
   if (dirtyChunks.size === 0) return;
-  const path = `players/${playerId}/world_chunks`;
+  const path = 'shared_chunks';
   try {
     const writes: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
     dirtyChunks.forEach((entries, chunkKey) => {
@@ -200,7 +231,7 @@ export async function savePlayerWorldChunks(
       if (!coords) return;
       const encoded = encodeChunkDeltas(entries);
       if (encoded.length > MAX_ENCODED_LEN) return;
-      const ref = doc(db, 'players', playerId, 'world_chunks', chunkKey);
+      const ref = doc(db, path, chunkKey);
       writes.push({
         ref,
         data: {
@@ -460,11 +491,12 @@ export async function saveWorldObject(
   playerId: string,
 ): Promise<void> {
   const safeKey = `${kind}_${coordKey}`.replace(/[^a-zA-Z0-9_,-]/g, '').slice(0, 64);
-  const path = `players/${playerId}/world_objects/${safeKey}`;
+  const path = `world_objects/${safeKey}`;
   try {
-    await setDoc(doc(db, 'players', playerId, 'world_objects', safeKey), {
+    await setDoc(doc(db, 'world_objects', safeKey), {
       kind,
       payloadJson: JSON.stringify(payload).slice(0, 8000),
+      updatedBy: playerId.slice(0, 48),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -479,25 +511,53 @@ export async function loadAllWorldObjects(playerId: string): Promise<{
 }> {
   const out = { chests: {} as Record<string, unknown>, signs: {} as Record<string, unknown>, flags: {} as Record<string, unknown> };
   try {
-    const [legacySnap, playerSnap] = await Promise.all([
-      getDocs(collection(db, 'world_objects')),
-      getDocs(collection(db, 'players', playerId, 'world_objects')),
-    ]);
-    for (const snap of [legacySnap, playerSnap]) {
-      snap.forEach((docSnap) => {
-        const d = docSnap.data();
+    const legacySnap = await getDocs(collection(db, 'world_objects'));
+    const playerSnap = await getDocs(collection(db, 'players', playerId, 'world_objects')).catch((err) => {
+      console.error('Could not read legacy account world objects; using shared objects.', err);
+      return null;
+    });
+    const records = new Map<string, { data: Record<string, unknown>; updatedAt: number; fromPlayer: boolean }>();
+    legacySnap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      records.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: false });
+    });
+    const migrated: Array<[string, Record<string, unknown>]> = [];
+    playerSnap?.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      const current = records.get(docSnap.id);
+      if (!current || timestampMillis(data.updatedAt) >= current.updatedAt) {
+        records.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: true });
+        migrated.push([docSnap.id, data]);
+      }
+    });
+    const writes = migrated.filter(([key]) => records.get(key)?.fromPlayer);
+    try {
+      for (let offset = 0; offset < writes.length; offset += 450) {
+        const batch = writeBatch(db);
+        for (const [key, data] of writes.slice(offset, offset + 450)) {
+          batch.set(doc(db, 'world_objects', key), {
+            ...data,
+            updatedBy: playerId.slice(0, 48),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      console.error('Could not migrate legacy account world objects.', err);
+    }
+    records.forEach(({ data: d }, key) => {
         if (typeof d.payloadJson !== 'string') return;
         try {
           const parsed: unknown = JSON.parse(d.payloadJson);
-          const rawKey = docSnap.id.replace(/^(chest|sign|flag)_/, '');
+          const rawKey = key.replace(/^(chest|sign|flag)_/, '');
           if (d.kind === 'chest') out.chests[rawKey] = parsed;
           else if (d.kind === 'sign') out.signs[rawKey] = parsed;
           else if (d.kind === 'flag') out.flags[rawKey] = parsed;
         } catch {
           // Skip malformed payload
         }
-      });
-    }
+    });
   } catch (err) {
     console.error('Unable to load saved world objects.', err);
   }

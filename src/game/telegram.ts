@@ -177,10 +177,10 @@ function requestBrowserDocumentFullscreen(): void {
 }
 
 function requestTelegramFullscreen(tg: TelegramWebApp): boolean {
-  if (typeof tg.requestFullscreen !== 'function') return false;
   if (tg.isFullscreen || telegramFullscreenRequestPending) return true;
   try {
     tg.expand?.();
+    if (typeof tg.requestFullscreen !== 'function') return true;
     const request = tg.requestFullscreen();
     telegramFullscreenRequestPending = true;
     if (request && typeof request.then === 'function') {
@@ -228,21 +228,23 @@ export function initTelegramFullscreen(): void {
       // Fallback cleanly in older Telegram clients
     }
   }
-  if (!tg || !requestTelegramFullscreen(tg)) requestBrowserDocumentFullscreen();
+  if (tg) requestTelegramFullscreen(tg);
+  else requestBrowserDocumentFullscreen();
   syncTelegramSafeArea();
   tryLockLandscape();
 }
 
 export function ensureFullscreen(): void {
   const tg = window.Telegram?.WebApp;
-  if (!tg || !requestTelegramFullscreen(tg)) requestBrowserDocumentFullscreen();
+  if (tg) requestTelegramFullscreen(tg);
+  else requestBrowserDocumentFullscreen();
   syncTelegramSafeArea();
   tryLockLandscape();
 }
 
 export function requestBrowserFullscreen(): void {
   const tg = window.Telegram?.WebApp;
-  if (tg?.requestFullscreen) {
+  if (tg) {
     if (requestTelegramFullscreen(tg)) {
       syncTelegramSafeArea();
       tryLockLandscape();
