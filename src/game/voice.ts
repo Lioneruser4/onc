@@ -6,6 +6,7 @@ interface PeerAudioNode {
   filter: BiquadFilterNode | null;
   gain: GainNode | null;
   audioEl: HTMLAudioElement;
+  useElement: boolean;
 }
 
 export interface RemoteSpeakerInfo {
@@ -98,6 +99,7 @@ export class ProximityVoiceManager {
       filter: null,
       gain: null,
       audioEl,
+      useElement: false,
     };
 
     if (this.localStream) {
@@ -117,6 +119,7 @@ export class ProximityVoiceManager {
       const stream = e.streams[0];
       if (!stream) return;
       audioEl.srcObject = stream;
+      let routed = false;
       if (this.audioCtx) {
         try {
           if (this.audioCtx.state === 'suspended') void this.audioCtx.resume();
@@ -137,9 +140,16 @@ export class ProximityVoiceManager {
           node.source = source;
           node.filter = filter;
           node.gain = gain;
+          routed = true;
         } catch {
-          audioEl.volume = 0.6;
+          // Fall through to direct element volume control
         }
+      }
+      if (!routed) {
+        // PC browsers may reject MediaStreamSource: still apply distance volume on the element
+        node.useElement = true;
+        audioEl.volume = 0;
+        void audioEl.play?.().catch(() => {});
       }
     };
 
@@ -213,20 +223,24 @@ export class ProximityVoiceManager {
     speakers: RemoteSpeakerInfo[],
     countWallsBetween: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number,
   ): void {
-    if (!this.audioCtx) return;
-    const now = this.audioCtx.currentTime;
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+    const now = this.audioCtx ? this.audioCtx.currentTime : 0;
 
     for (const s of speakers) {
       const node = this.peers.get(s.socketId);
-      if (!node || !node.gain || !node.filter) continue;
+      if (!node) continue;
+      const hasPipeline = Boolean(node.gain && node.filter);
+      if (!hasPipeline && !node.useElement) continue;
 
       const dist = Math.hypot(s.x - listener.x, s.y - listener.y, s.z - listener.z);
       if (dist >= MAX_HEAR_DIST) {
-        node.gain.gain.setTargetAtTime(0, now, 0.08);
+        if (node.gain) node.gain.gain.setTargetAtTime(0, now, 0.08);
+        if (node.useElement) node.audioEl.volume = 0;
         continue;
       }
 
-      // Connect lazily when nearby
       let vol = 1;
       if (dist > FULL_VOL_DIST) {
         vol = 1 - (dist - FULL_VOL_DIST) / (MAX_HEAR_DIST - FULL_VOL_DIST);
@@ -247,8 +261,15 @@ export class ProximityVoiceManager {
         vol *= 0.2;
       }
 
-      node.filter.frequency.setTargetAtTime(cutoff, now, 0.1);
-      node.gain.gain.setTargetAtTime(Math.max(0, Math.min(1, vol)), now, 0.08);
+      const clamped = Math.max(0, Math.min(1, vol));
+      if (hasPipeline && node.gain && node.filter) {
+        node.filter.frequency.setTargetAtTime(cutoff, now, 0.1);
+        node.gain.gain.setTargetAtTime(clamped, now, 0.08);
+        if (node.useElement) node.audioEl.volume = 0;
+      } else if (node.useElement) {
+        node.audioEl.volume = clamped;
+        if (clamped > 0 && node.audioEl.paused) void node.audioEl.play().catch(() => {});
+      }
     }
   }
 

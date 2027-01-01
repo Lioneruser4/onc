@@ -16,8 +16,10 @@ interface TelegramWebApp {
   ready?: () => void;
   expand?: () => void;
   requestFullscreen?: () => void;
+  exitFullscreen?: () => void;
   disableVerticalSwipes?: () => void;
-  lockOrientation?: () => void;
+  lockOrientation?: (orientation?: 'portrait' | 'landscape') => void;
+  isVersionAtLeast?: (version: string) => boolean;
   isFullscreen?: boolean;
   safeAreaInset?: SafeInset;
   contentSafeAreaInset?: SafeInset;
@@ -86,7 +88,9 @@ export function syncTelegramSafeArea(): void {
 
 export function tryLockLandscape(): void {
   try {
-    window.Telegram?.WebApp?.lockOrientation?.();
+    const tg = window.Telegram?.WebApp;
+    const ok = !tg?.isVersionAtLeast || tg.isVersionAtLeast('8.0');
+    if (ok) tg?.lockOrientation?.('landscape');
   } catch {
     // Older Telegram clients do not support orientation lock
   }
@@ -102,14 +106,25 @@ export function tryLockLandscape(): void {
 
 let fullscreenListenersBound = false;
 
+function requestTgFullscreen(tg: TelegramWebApp | undefined): void {
+  if (!tg) return;
+  try {
+    tg.expand?.();
+    tg.disableVerticalSwipes?.();
+    if ((!tg.isVersionAtLeast || tg.isVersionAtLeast('8.0')) && !tg.isFullscreen) {
+      tg.requestFullscreen?.();
+    }
+  } catch {
+    // Ignore older Telegram clients
+  }
+}
+
 export function initTelegramFullscreen(): void {
   const tg = window.Telegram?.WebApp;
   if (tg) {
     try {
       tg.ready?.();
-      tg.expand?.();
-      tg.disableVerticalSwipes?.();
-      tg.requestFullscreen?.();
+      requestTgFullscreen(tg);
       if (!fullscreenListenersBound) {
         fullscreenListenersBound = true;
         tg.onEvent?.('safeAreaChanged', syncTelegramSafeArea);
@@ -137,7 +152,7 @@ export function ensureFullscreen(): void {
   const tg = window.Telegram?.WebApp;
   try {
     tg?.expand?.();
-    tg?.requestFullscreen?.();
+    requestTgFullscreen(tg);
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
       void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
     }
@@ -152,7 +167,7 @@ export function requestBrowserFullscreen(): void {
   const tg = window.Telegram?.WebApp;
   if (tg?.requestFullscreen) {
     try {
-      tg.requestFullscreen();
+      requestTgFullscreen(tg);
       syncTelegramSafeArea();
       tryLockLandscape();
       return;
@@ -174,9 +189,79 @@ export function requestBrowserFullscreen(): void {
   }
 }
 
+interface TgUserLike {
+  id?: number;
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+  language_code?: string;
+}
+
+// Telegram sometimes loads the script late or only exposes tgWebAppData in the URL.
+// Parse both so every device (phone, desktop, web) gets the same tg_<id> account.
+function readTelegramFromUrl(): { user: TgUserLike | null; initData: string } {
+  try {
+    const sources: string[] = [];
+    const hash = window.location.hash.replace(/^#/, '');
+    const search = window.location.search.replace(/^\?/, '');
+    if (hash) sources.push(hash);
+    if (search) sources.push(search);
+    for (const src of sources) {
+      const params = new URLSearchParams(src);
+      const raw = params.get('tgWebAppData');
+      if (!raw) continue;
+      const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
+      const inner = new URLSearchParams(decoded);
+      const userJson = inner.get('user');
+      const initData = decoded;
+      if (userJson) {
+        try {
+          const user = JSON.parse(userJson) as TgUserLike;
+          if (user && user.id) return { user, initData };
+        } catch {
+          // Ignore malformed user payload
+        }
+      }
+      return { user: null, initData };
+    }
+  } catch {
+    // Ignore URL parse errors
+  }
+  return { user: null, initData: '' };
+}
+
+function readTelegramFromInitData(initData: string): TgUserLike | null {
+  if (!initData) return null;
+  try {
+    const userJson = new URLSearchParams(initData).get('user');
+    if (!userJson) return null;
+    const user = JSON.parse(userJson) as TgUserLike;
+    return user && user.id ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveManualTelegramId(raw: string): boolean {
+  const digits = raw.replace(/[^0-9]/g, '').slice(0, 16);
+  if (digits.length < 3) return false;
+  try {
+    window.localStorage.setItem(LOCAL_ID_KEY, `tg_${digits}`);
+    window.localStorage.removeItem(LOCAL_NAME_KEY);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 export function getPlayerIdentity(): PlayerIdentity {
   const tg = window.Telegram?.WebApp;
-  const tgUser = tg?.initDataUnsafe?.user;
+  const urlTg = readTelegramFromUrl();
+  const tgInitData = tg?.initData || urlTg.initData || '';
+  const tgUser =
+    tg?.initDataUnsafe?.user ||
+    readTelegramFromInitData(tgInitData) ||
+    urlTg.user;
 
   if (tgUser && tgUser.id) {
     const playerId = sanitizeId(`tg_${tgUser.id}`);
@@ -185,7 +270,7 @@ export function getPlayerIdentity(): PlayerIdentity {
     return {
       playerId,
       name,
-      initData: tg?.initData || '',
+      initData: tgInitData,
       fromTelegram: true,
     };
   }

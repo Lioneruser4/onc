@@ -73,6 +73,8 @@ export interface Translations {
   outfitSaved: string;
   hitPlayer: string;
   damagedBy: string;
+  diedLobby: string;
+  inventory: string;
 }
 
 const DICTS: Record<LangCode, Translations> = {
@@ -149,6 +151,8 @@ const DICTS: Record<LangCode, Translations> = {
     outfitSaved: 'Geyim rəngi saxlanıldı',
     hitPlayer: 'Vurdun! (-10 can)',
     damagedBy: 'Sənə vurdu! (-10 can)',
+    diedLobby: 'Öldün! Lobiyə qayıtdın. Yatağa və ya 150 m uzağa doğulacaqsan.',
+    inventory: 'Anbar',
   },
   tr: {
     joinWorld: 'Dünyaya Katıl',
@@ -223,6 +227,8 @@ const DICTS: Record<LangCode, Translations> = {
     outfitSaved: 'Kıyafet rengi kaydedildi',
     hitPlayer: 'Vurdun! (-10 can)',
     damagedBy: 'Sana vurdu! (-10 can)',
+    diedLobby: 'Öldün! Lobiye döndün. Yatağına veya 150 m uzağa doğacaksın.',
+    inventory: 'Envanter',
   },
   ru: {
     joinWorld: 'Войти в мир',
@@ -297,6 +303,8 @@ const DICTS: Record<LangCode, Translations> = {
     outfitSaved: 'Цвет одежды сохранён',
     hitPlayer: 'Удар! (-10 ХП)',
     damagedBy: 'Вас ударили! (-10 ХП)',
+    diedLobby: 'Вы погибли! Возврат в лобби. Возрождение у кровати или в 150 м.',
+    inventory: 'Инвентарь',
   },
   en: {
     joinWorld: 'Join World',
@@ -371,6 +379,8 @@ const DICTS: Record<LangCode, Translations> = {
     outfitSaved: 'Outfit color saved',
     hitPlayer: 'Hit! (-10 HP)',
     damagedBy: 'Hit you! (-10 HP)',
+    diedLobby: 'You died! Back to lobby. You will respawn at your bed or 150 m away.',
+    inventory: 'Inventory',
   },
 };
 

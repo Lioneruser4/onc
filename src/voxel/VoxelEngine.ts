@@ -142,7 +142,7 @@ const GRAVITY = 26;
 const JUMP_VEL = 9.0;
 const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
-const REACH_DISTANCE = 7.5;
+const REACH_DISTANCE = 3.75;
 const CHUNK_CULL_PAD = 14;
 const MAX_VISIBLE_AVATARS = 20;
 
@@ -1086,7 +1086,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = 4.4;
+    let bestDist = 2.2;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {
@@ -1259,7 +1259,8 @@ export class VoxelEngine {
       const prevHits = (this.mineHits.get(hitKey) ?? 0) + 1;
       if (prevHits < needed) {
         this.mineHits.set(hitKey, prevHits);
-        sfx.playPickaxeClink(true);
+        // Same soft break sound as grass for every partial mining hit
+        sfx.playBreak();
         this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
         return;
       }
@@ -1688,6 +1689,24 @@ export class VoxelEngine {
         if (cz < MAX_CHUNK) this.enqueueDirty(chunkKey(cx, cz + 1));
       } else {
         this.enqueueDirty(key);
+      }
+    });
+    this.flushDirtyQueue(16);
+    this.updateNearestPointLights();
+  }
+
+  // Merge shared cloud world on top of local deltas (keeps local-only edits too)
+  public mergeDeltas(deltas: ChunkDeltaMap): void {
+    const touched = this.world.mergeSerializedDeltas(deltas);
+    if (touched.length === 0) return;
+    this.chunkEntries.forEach((_entry, key) => {
+      if (touched.includes(key)) {
+        this.enqueueDirtyImmediate(key);
+        const [cx, cz] = key.split('_').map(Number);
+        if (cx > MIN_CHUNK) this.enqueueDirty(chunkKey(cx - 1, cz));
+        if (cx < MAX_CHUNK) this.enqueueDirty(chunkKey(cx + 1, cz));
+        if (cz > MIN_CHUNK) this.enqueueDirty(chunkKey(cx, cz - 1));
+        if (cz < MAX_CHUNK) this.enqueueDirty(chunkKey(cx, cz + 1));
       }
     });
     this.flushDirtyQueue(16);

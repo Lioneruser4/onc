@@ -101,20 +101,35 @@ class SoundManager {
     osc.stop(now + 0.1);
   }
 
+  // Soft, quiet damage thump (different from the block break sound)
   public playHit(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(160, now);
-    osc.frequency.exponentialRampToValueAtTime(58, now + 0.11);
-    gain.gain.setValueAtTime(0.07, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(120, now);
+    osc.frequency.exponentialRampToValueAtTime(54, now + 0.09);
+    gain.gain.setValueAtTime(0.032, now);
+    gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.1);
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.13);
+    osc.stop(now + 0.11);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'highpass';
+      filter.frequency.setValueAtTime(900, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.018, now);
+      ng.gain.exponentialRampToValueAtTime(0.0005, now + 0.06);
+      src.connect(filter).connect(ng).connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.07);
+    }
   }
 
   public playEat(): void {

@@ -295,11 +295,14 @@ async function startServer() {
       const targetId = sanitizeText(payload?.targetSocketId, 64);
       const victim = players.get(targetId);
       if (!attacker || !victim || victim.socketId === attacker.socketId) return;
+      // Dead players (waiting in lobby) cannot attack or be attacked
+      if (attacker.hp <= 0 || victim.hp <= 0) return;
 
       const now = Date.now();
       if (now - victim.lastHitAt < 320) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
-      if (dist > 6.5) return;
+      // Attack reach halved (was 6.5)
+      if (dist > 3.25) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));
       const armorMult = [1, 0.8, 0.6, 0.4][victim.armorTier] ?? 1;
@@ -326,7 +329,7 @@ async function startServer() {
       });
 
       if (victim.hp <= 0) {
-        victim.hp = 100;
+        // Keep hp at 0: the player is sent to the lobby and must respawn by pressing Join
         const aTag = attacker.clanName ? `[${attacker.clanName}] ` : '';
         const vTag = victim.clanName ? `[${victim.clanName}] ` : '';
         const msg: ChatMessage = {
@@ -344,9 +347,22 @@ async function startServer() {
       }
     });
 
-    socket.on('player:heal', (payload: { amount?: number }) => {
+    // Re-enter the world after death: full HP at the spawn sent by the client (bed or 150m away)
+    socket.on('player:respawn', (payload: { x?: number; y?: number; z?: number }) => {
       const p = players.get(socket.id);
       if (!p) return;
+      p.hp = 100;
+      if (Number.isFinite(payload?.x) && Number.isFinite(payload?.y) && Number.isFinite(payload?.z)) {
+        p.x = Math.max(WORLD_MIN + 2, Math.min(WORLD_MAX - 2, Number(payload.x)));
+        p.y = Math.max(0, Math.min(96, Number(payload.y)));
+        p.z = Math.max(WORLD_MIN + 2, Math.min(WORLD_MAX - 2, Number(payload.z)));
+      }
+      socket.broadcast.emit('player:updated', p);
+    });
+
+    socket.on('player:heal', (payload: { amount?: number }) => {
+      const p = players.get(socket.id);
+      if (!p || p.hp <= 0) return;
       const amt = Math.min(20, Math.max(0, Math.round(Number(payload?.amount || 0))));
       p.hp = Math.min(100, p.hp + amt);
     });

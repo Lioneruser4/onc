@@ -29,7 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { testConnection } from './firebase/config';
-import { applyScreenRotation } from './game/screen';
+import { applyScreenRotation, screenDeltaToGame } from './game/screen';
 import { installTouchGuards } from './game/touchGuard';
 import {
   createPermanentClan,
@@ -59,6 +59,7 @@ import {
   isTouchDevice,
   requestBrowserFullscreen,
   saveLocalPlayerName,
+  saveManualTelegramId,
   syncTelegramSafeArea,
   tryLockLandscape,
 } from './game/telegram';
@@ -99,6 +100,7 @@ import { OutfitModal } from './components/OutfitModal';
 import { ChestModal } from './components/ChestModal';
 import { MarketModal } from './components/MarketModal';
 import { SignModal } from './components/SignModal';
+import { InventoryModal } from './components/InventoryModal';
 import {
   getDefaultAvatarColors,
   parseAvatarColors,
@@ -182,6 +184,11 @@ function VoxelGame() {
   const lastRaidPingRef = useRef<number>(0);
   const hurtTimerRef = useRef<number | null>(null);
   const fruitTimersRef = useRef<number[]>([]);
+  const inLobbyRef = useRef(true);
+  const joinedRef = useRef(false);
+  const emitJoinRef = useRef<(() => void) | null>(null);
+  const deathPosRef = useRef<{ x: number; y: number; z: number } | null>(null);
+  const modalTouchRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
   const [lang, setLang] = useState<LangCode>(() => detectInitialLang());
   const t = useMemo(() => getT(lang), [lang]);
@@ -191,6 +198,9 @@ function VoxelGame() {
   }, [t]);
 
   const [inLobby, setInLobby] = useState(true);
+  useEffect(() => {
+    inLobbyRef.current = inLobby;
+  }, [inLobby]);
   const [hp, setHp] = useState(100);
   const hpRef = useRef(100);
   const [hurtFlash, setHurtFlash] = useState(false);
@@ -266,6 +276,8 @@ function VoxelGame() {
   const [outfitOpen, setOutfitOpen] = useState(false);
   const [marketOpen, setMarketOpen] = useState(false);
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [tgIdDraft, setTgIdDraft] = useState('');
   const [activeChestKey, setActiveChestKey] = useState<string | null>(null);
   const [activeSignCoords, setActiveSignCoords] = useState<{ wx: number; wy: number; wz: number } | null>(null);
   const [editingHud, setEditingHud] = useState(false);
@@ -315,10 +327,15 @@ function VoxelGame() {
     initTelegramFullscreen();
     const uninstallTouchGuards = installTouchGuards();
     applyScreenRotation();
-    let gestureDone = false;
+    let lastGestureAt = 0;
+    let gestureCount = 0;
     const onGesture = () => {
-      if (gestureDone) return;
-      gestureDone = true;
+      const now = Date.now();
+      if (now - lastGestureAt < 1200) return;
+      lastGestureAt = now;
+      // Retry Telegram fullscreen/landscape on first few gestures (some clients ignore the first call)
+      if (gestureCount > 12) return;
+      gestureCount++;
       initTelegramFullscreen();
       ensureFullscreen();
     };
@@ -333,15 +350,17 @@ function VoxelGame() {
       applyScreenRotation();
       syncTelegramSafeArea();
     };
-    window.addEventListener('pointerdown', onGesture, { once: true, passive: true });
-    window.addEventListener('touchstart', onGesture, { once: true, passive: true });
-    window.addEventListener('keydown', onGesture, { once: true });
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('touchstart', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture);
+    const lateTgTimer = window.setTimeout(() => initTelegramFullscreen(), 700);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     window.addEventListener('screenrotationchange', onResize);
     return () => {
       uninstallTouchGuards();
+      window.clearTimeout(lateTgTimer);
       window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('touchstart', onGesture);
       window.removeEventListener('keydown', onGesture);
@@ -541,6 +560,8 @@ function VoxelGame() {
         },
         onPointerLockChange: (locked) => setStats((s) => ({ ...s, pointerLocked: locked })),
         onPlayerMove: (x, y, z, yaw, pitch, moving) => {
+          // Not joined / dead in lobby: keep the player invisible to others until Join is pressed
+          if (inLobbyRef.current || hpRef.current <= 0) return;
           socketRef.current?.emit('player:move', {
             x,
             y,
@@ -655,7 +676,7 @@ function VoxelGame() {
       showToast(`🚩 [${newClanName.toUpperCase()}] klanına qoşuldun! Bayraq verildi!`);
     };
 
-    socket.on('connect', () => {
+    const emitJoin = () => {
       socket.emit('player:join', {
         playerId: identity.playerId,
         name: profileRef.current.name,
@@ -663,12 +684,18 @@ function VoxelGame() {
         skin: profileRef.current.skin,
         initData: identity.initData,
         ...engine.getPlayerPosition(),
-        hasBed: Boolean(localProf?.hasBed),
-        bedX: localProf?.bedX ?? 0,
-        bedY: localProf?.bedY ?? 23,
-        bedZ: localProf?.bedZ ?? 0,
+        hasBed: Boolean(homeBedRef.current.hasBed),
+        bedX: homeBedRef.current.x,
+        bedY: homeBedRef.current.y,
+        bedZ: homeBedRef.current.z,
       });
       socket.emit('player:armor', { tier: economyRef.current.armorTier });
+    };
+    emitJoinRef.current = emitJoin;
+
+    socket.on('connect', () => {
+      // Only enter the world after pressing the Join button (not while in the lobby)
+      if (joinedRef.current) emitJoin();
     });
 
     socket.on(
@@ -932,15 +959,13 @@ function VoxelGame() {
         }
 
         if (nextHp <= 0) {
-          hpRef.current = 100;
-          setHp(100);
-          const bed = homeBedRef.current;
-          if (bed.hasBed) {
-            engine.spawnSafelyNear(bed.x, bed.y, bed.z);
-          } else {
-            engine.teleportHome();
-          }
-          showToast(tRef.current.respawned);
+          // Dead: keep HP at 0, go back to the lobby. Respawn happens when Join is pressed again.
+          hpRef.current = 0;
+          setHp(0);
+          deathPosRef.current = engine.getPlayerPosition();
+          cancelBedReturn();
+          setInLobby(true);
+          showToast(tRef.current.diedLobby);
         } else {
           hpRef.current = nextHp;
           setHp(nextHp);
@@ -988,9 +1013,25 @@ function VoxelGame() {
         setClans(clanList);
         bedOwnersRef.current = allBeds;
 
+        // Merge the single shared cloud world on top of local data (never drop local builds)
         if (Object.keys(sharedChunks).length > 0) {
-          engine.loadDeltas(sharedChunks);
-          saveLocalDeltas(sharedChunks);
+          engine.mergeDeltas(sharedChunks);
+        }
+        // Repair cloud save: upload any chunk that exists only locally or differs from cloud
+        try {
+          const mergedAll = engine.exportChunkDeltas();
+          const toUpload = new Map<string, Map<number, number>>();
+          for (const key of Object.keys(mergedAll)) {
+            if (sharedChunks[key] !== mergedAll[key]) {
+              toUpload.set(key, engine.getChunkDeltaMap(key));
+            }
+          }
+          if (toUpload.size > 0) {
+            await saveSharedDirtyChunks(identity.playerId, toUpload);
+          }
+          saveLocalDeltas(mergedAll);
+        } catch {
+          // Offline: local backup stays
         }
 
         if (Object.keys(worldObjs.chests).length > 0) {
@@ -1114,11 +1155,12 @@ function VoxelGame() {
         chatOpen ||
         outfitOpen ||
         marketOpen ||
+        inventoryOpen ||
         Boolean(activeChestKey) ||
         Boolean(activeSignCoords) ||
         editingHud,
     );
-  }, [inLobby, catalogOpen, settingsOpen, clanOpen, chatOpen, outfitOpen, marketOpen, activeChestKey, activeSignCoords, editingHud]);
+  }, [inLobby, catalogOpen, settingsOpen, clanOpen, chatOpen, outfitOpen, marketOpen, inventoryOpen, activeChestKey, activeSignCoords, editingHud]);
 
   // 3-Second Bed Save Logic
   const startBedSave = useCallback(() => {
@@ -1177,6 +1219,7 @@ function VoxelGame() {
         setChatOpen(false);
         setOutfitOpen(false);
         setMarketOpen(false);
+        setInventoryOpen(false);
         setActiveChestKey(null);
         setActiveSignCoords(null);
         setEditingHud(false);
@@ -1220,6 +1263,7 @@ function VoxelGame() {
         chatOpen ||
         outfitOpen ||
         marketOpen ||
+        inventoryOpen ||
         Boolean(activeChestKey) ||
         Boolean(activeSignCoords) ||
         editingHud
@@ -1245,6 +1289,7 @@ function VoxelGame() {
         chatOpen ||
         outfitOpen ||
         marketOpen ||
+        inventoryOpen ||
         Boolean(activeChestKey) ||
         Boolean(activeSignCoords) ||
         editingHud
@@ -1539,26 +1584,50 @@ function VoxelGame() {
     setLoadingWorld(true);
     setLoadPct(0);
     const started = Date.now();
+    const finishEnter = () => {
+      loadingTimerRef.current = null;
+      setLoadingWorld(false);
+      const eng = engineRef.current;
+      if (!joinedRef.current) {
+        // First entry: spawn only now, not while sitting in the lobby
+        joinedRef.current = true;
+        emitJoinRef.current?.();
+      } else if (hpRef.current <= 0 && eng) {
+        // Coming back after death: saved bed, otherwise 150 blocks away from where we died
+        const bed = homeBedRef.current;
+        if (bed.hasBed) {
+          eng.spawnSafelyNear(bed.x, bed.y, bed.z);
+        } else {
+          const base = deathPosRef.current ?? eng.getPlayerPosition();
+          const angle = Math.random() * Math.PI * 2;
+          const tx = Math.max(-1530, Math.min(1529, base.x + Math.cos(angle) * 150));
+          const tz = Math.max(-1530, Math.min(1529, base.z + Math.sin(angle) * 150));
+          eng.spawnSafelyNear(tx, 45, tz);
+        }
+        hpRef.current = 100;
+        setHp(100);
+        deathPosRef.current = null;
+        socketRef.current?.emit('player:respawn', eng.getPlayerPosition());
+        showToast(tRef.current.respawned);
+      }
+      setInLobby(false);
+      window.setTimeout(() => {
+        if (!isTouch) {
+          engineRef.current?.requestPointerLock();
+        }
+      }, 80);
+    };
     const step = () => {
       const eng = engineRef.current;
       if (!eng) {
-        loadingTimerRef.current = null;
-        setLoadingWorld(false);
-        setInLobby(false);
+        finishEnter();
         return;
       }
       eng.preloadStep(isTouch ? 4 : 6);
       const pct = eng.getChunkLoadProgress();
       setLoadPct(Math.min(1, pct));
       if (pct >= 1 || Date.now() - started > 20000) {
-        loadingTimerRef.current = null;
-        setLoadingWorld(false);
-        setInLobby(false);
-        window.setTimeout(() => {
-          if (!isTouch) {
-            engineRef.current?.requestPointerLock();
-          }
-        }, 80);
+        finishEnter();
         return;
       }
       loadingTimerRef.current = window.setTimeout(step, 30);
@@ -1718,11 +1787,13 @@ function VoxelGame() {
     chatOpen ||
     outfitOpen ||
     marketOpen ||
+    inventoryOpen ||
     Boolean(activeChestKey) ||
     Boolean(activeSignCoords);
 
   const openModalExclusive = (target: 'catalog' | 'market' | 'clan' | 'chat' | 'outfit' | 'settings') => {
     setQuickMenuOpen(false);
+    setInventoryOpen(false);
     setCatalogOpen(target === 'catalog' ? (v) => !v : false);
     setMarketOpen(target === 'market' ? (v) => !v : false);
     setClanOpen(target === 'clan' ? (v) => !v : false);
@@ -1913,9 +1984,9 @@ function VoxelGame() {
           <button
             type="button"
             onClick={() => setQuickMenuOpen((v) => !v)}
-            title="Market / Chat / Mic"
+            title="Market / Chat"
             className={`relative flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
-              quickMenuOpen || marketOpen || chatOpen || micOn
+              quickMenuOpen || marketOpen || chatOpen
                 ? 'bg-white/15 text-amber-300'
                 : 'text-white/85 hover:bg-white/10'
             }`}
@@ -1924,6 +1995,39 @@ function VoxelGame() {
             {unreadChat > 0 && !chatOpen && (
               <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setQuickMenuOpen(false);
+              setCatalogOpen(false);
+              setSettingsOpen(false);
+              setClanOpen(false);
+              setChatOpen(false);
+              setOutfitOpen(false);
+              setMarketOpen(false);
+              setActiveChestKey(null);
+              setActiveSignCoords(null);
+              setInventoryOpen((v) => !v);
+            }}
+            title={t.inventory}
+            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              inventoryOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
+            }`}
+          >
+            <Package className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleMic()}
+            title={micOn ? t.micOn : t.micOff}
+            className={`relative flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              micOn ? 'bg-emerald-600/35 text-emerald-300' : 'text-white/85 hover:bg-white/10'
+            }`}
+          >
+            {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
             {micOn && (
               <span className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-400" />
             )}
@@ -2020,19 +2124,6 @@ function VoxelGame() {
               {unreadChat > 0 && (
                 <span className="ml-auto h-2 w-2 rounded-full bg-red-500" />
               )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setQuickMenuOpen(false);
-                void handleToggleMic();
-              }}
-              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-colors ${
-                micOn ? 'bg-emerald-600/35 text-emerald-300' : 'text-white/90 hover:bg-white/10'
-              }`}
-            >
-              {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-              {micOn ? t.micOn : t.micOff}
             </button>
           </div>
         </>
@@ -2347,6 +2438,11 @@ function VoxelGame() {
         />
       )}
 
+      {/* Inventory Modal (collected gold, silver, crops and items) */}
+      {inventoryOpen && (
+        <InventoryModal economy={economy} onClose={() => setInventoryOpen(false)} />
+      )}
+
       {/* Market Modal (Sell Silver/Gold, Buy Tools/Swords/Armor/Items) */}
       {marketOpen && (
         <MarketModal
@@ -2382,7 +2478,32 @@ function VoxelGame() {
       {/* Settings & Customizable Controls Modal */}
       {settingsOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-4" onClick={() => setSettingsOpen(false)}>
-          <div className="mc-panel w-full max-w-sm rounded-xl p-5 space-y-4 text-white max-h-[88vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="mc-panel modal-scroll w-full max-w-sm rounded-xl p-5 space-y-4 text-white max-h-full overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              const touch = e.changedTouches[0];
+              if (touch) modalTouchRef.current = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+            }}
+            onTouchMove={(e) => {
+              const st = modalTouchRef.current;
+              if (!st) return;
+              for (let i = 0; i < e.changedTouches.length; i++) {
+                const touch = e.changedTouches[i];
+                if (touch.identifier !== st.id) continue;
+                const rawDx = touch.clientX - st.x;
+                const rawDy = touch.clientY - st.y;
+                st.x = touch.clientX;
+                st.y = touch.clientY;
+                const local = screenDeltaToGame(rawDx, rawDy);
+                e.currentTarget.scrollTop -= local.y;
+                break;
+              }
+            }}
+            onTouchEnd={() => {
+              modalTouchRef.current = null;
+            }}
+          >
             <div className="flex items-center justify-between border-b border-white/15 pb-3">
               <h2 className="font-pixel text-sm text-yellow-300">{t.settings.toUpperCase()}</h2>
               <button type="button" onClick={() => setSettingsOpen(false)} className="mc-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer">
@@ -2438,6 +2559,41 @@ function VoxelGame() {
                 </div>
               )}
             </div>
+
+            {/* Link this browser to the Telegram account so PC, phone and web share the same game */}
+            {!identity.fromTelegram && (
+              <div className="space-y-1.5">
+                <span className="text-xs text-white/75 font-medium">Telegram ID-ni bağla</span>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={16}
+                    value={tgIdDraft}
+                    onChange={(e) => setTgIdDraft(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Telegram ID (rəqəmlər)"
+                    className="flex-1 rounded-lg bg-black/40 border border-white/20 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!saveManualTelegramId(tgIdDraft)) {
+                        showToast('Düzgün Telegram ID yazın');
+                        return;
+                      }
+                      showToast('Telegram hesabı bağlandı! Yenilənir...');
+                      window.setTimeout(() => window.location.reload(), 500);
+                    }}
+                    className="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                  >
+                    Bağla
+                  </button>
+                </div>
+                <p className="text-[10px] text-white/45 leading-snug">
+                  Telegram ID-ni yazsan, PC və mobil eyni hesabla eyni dünyaya girər.
+                </p>
+              </div>
+            )}
 
             {/* Control Mode: Joystick vs Buttons */}
             <div className="space-y-1.5">

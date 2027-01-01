@@ -417,6 +417,23 @@ export class VoxelWorldData {
     return touched;
   }
 
+  // Merge cloud deltas on top of local ones without dropping local-only builds
+  mergeSerializedDeltas(map: ChunkDeltaMap): string[] {
+    const touched: string[] = [];
+    for (const [key, encoded] of Object.entries(map)) {
+      const coords = parseChunkKey(key);
+      if (!coords) continue;
+      if (coords.cx < MIN_CHUNK || coords.cx > MAX_CHUNK || coords.cz < MIN_CHUNK || coords.cz > MAX_CHUNK) continue;
+      const decoded = decodeChunkDeltas(encoded);
+      if (decoded.size === 0) continue;
+      this.deltas.set(key, decoded);
+      this.chunks.delete(key);
+      this.chunkLights.delete(key);
+      touched.push(key);
+    }
+    return touched;
+  }
+
   exportSerializedDeltas(): ChunkDeltaMap {
     const out: ChunkDeltaMap = {};
     this.deltas.forEach((entries, key) => {

@@ -92,6 +92,13 @@
   image-rendering: crisp-edges;
 }
 
+/* Scrollable modals work also when the whole game root is rotated */
+.modal-scroll {
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
 .mc-range {
   -webkit-appearance: none;
   appearance: none;
