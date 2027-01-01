@@ -80,6 +80,34 @@ service cloud.firestore {
         && incoming().playerId == existing().playerId
         && incoming().updatedAt == request.time;
       allow delete: if false;
+
+      match /world_chunks/{chunkKey} {
+        allow get, list: if isValidId(playerId) && isValidChunkKey(chunkKey);
+        allow create: if isValidId(playerId)
+          && isValidChunkKey(chunkKey)
+          && isValidChunk()
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(playerId)
+          && isValidChunkKey(chunkKey)
+          && isValidChunk()
+          && incoming().cx == existing().cx
+          && incoming().cz == existing().cz
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /world_objects/{objKey} {
+        allow get, list: if isValidId(playerId);
+        allow create, update: if isValidId(playerId)
+          && objKey.matches('^[a-zA-Z0-9_,-]{1,64}$')
+          && incoming().keys().hasAll(['kind', 'payloadJson', 'updatedAt'])
+          && incoming().keys().hasOnly(['kind', 'payloadJson', 'updatedAt'])
+          && incoming().kind in ['chest', 'sign', 'flag']
+          && incoming().payloadJson is string
+          && incoming().payloadJson.size() <= 8000
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
     }
 
     // Permanent clans — never deleted

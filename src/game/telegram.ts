@@ -15,7 +15,7 @@ interface SafeInset {
 interface TelegramWebApp {
   ready?: () => void;
   expand?: () => void;
-  requestFullscreen?: () => void;
+  requestFullscreen?: () => void | Promise<void>;
   disableVerticalSwipes?: () => void;
   lockOrientation?: () => void;
   unlockOrientation?: () => void;
@@ -159,17 +159,52 @@ export function tryLockLandscape(): void {
 }
 
 let fullscreenListenersBound = false;
+let browserFullscreenRequestPending = false;
+let telegramFullscreenRequestPending = false;
+
+function requestBrowserDocumentFullscreen(): void {
+  if (document.fullscreenElement || browserFullscreenRequestPending) return;
+  try {
+    const request = document.documentElement.requestFullscreen?.({ navigationUI: 'hide' });
+    if (!request) return;
+    browserFullscreenRequestPending = true;
+    void request.catch(() => {}).finally(() => {
+      browserFullscreenRequestPending = false;
+    });
+  } catch {
+    browserFullscreenRequestPending = false;
+  }
+}
+
+function requestTelegramFullscreen(tg: TelegramWebApp): boolean {
+  if (typeof tg.requestFullscreen !== 'function') return false;
+  if (tg.isFullscreen || telegramFullscreenRequestPending) return true;
+  try {
+    tg.expand?.();
+    const request = tg.requestFullscreen();
+    telegramFullscreenRequestPending = true;
+    if (request && typeof request.then === 'function') {
+      void request.catch(() => {}).finally(() => {
+        telegramFullscreenRequestPending = false;
+      });
+    } else {
+      window.setTimeout(() => {
+        telegramFullscreenRequestPending = false;
+      }, 500);
+    }
+    return true;
+  } catch {
+    telegramFullscreenRequestPending = false;
+    return false;
+  }
+}
 
 export function initTelegramFullscreen(): void {
   const tg = window.Telegram?.WebApp;
   if (tg) {
     try {
       tg.ready?.();
-      tg.expand?.();
       tg.disableVerticalSwipes?.();
-      if (!tg.isFullscreen && typeof tg.requestFullscreen === 'function') {
-        tg.requestFullscreen();
-      }
       if (!fullscreenListenersBound) {
         fullscreenListenersBound = true;
         const onChange = () => {
@@ -184,8 +219,7 @@ export function initTelegramFullscreen(): void {
         });
         tg.onEvent?.('viewportChanged', onChange);
         tg.onEvent?.('activated', () => {
-          tg.expand?.();
-          if (!tg.isFullscreen && typeof tg.requestFullscreen === 'function') tg.requestFullscreen();
+          requestTelegramFullscreen(tg);
           onChange();
           tryLockLandscape();
         });
@@ -194,31 +228,14 @@ export function initTelegramFullscreen(): void {
       // Fallback cleanly in older Telegram clients
     }
   }
-  // Also go fullscreen when opened from any normal browser / Telegram web
-  try {
-    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-      void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
-    }
-  } catch {
-    // Fullscreen needs a user gesture on some browsers; retried on first tap
-  }
+  if (!tg || !requestTelegramFullscreen(tg)) requestBrowserDocumentFullscreen();
   syncTelegramSafeArea();
   tryLockLandscape();
 }
 
 export function ensureFullscreen(): void {
   const tg = window.Telegram?.WebApp;
-  try {
-    tg?.expand?.();
-    if (tg && !tg.isFullscreen && typeof tg.requestFullscreen === 'function') {
-      tg.requestFullscreen();
-    }
-    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-      void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
-    }
-  } catch {
-    // Ignore restricted frames
-  }
+  if (!tg || !requestTelegramFullscreen(tg)) requestBrowserDocumentFullscreen();
   syncTelegramSafeArea();
   tryLockLandscape();
 }
@@ -226,21 +243,15 @@ export function ensureFullscreen(): void {
 export function requestBrowserFullscreen(): void {
   const tg = window.Telegram?.WebApp;
   if (tg?.requestFullscreen) {
-    try {
-      tg.requestFullscreen();
+    if (requestTelegramFullscreen(tg)) {
       syncTelegramSafeArea();
       tryLockLandscape();
       return;
-    } catch {
-      // Fall through to standard Fullscreen API
     }
   }
   try {
     if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.().then(() => {
-        tryLockLandscape();
-        syncTelegramSafeArea();
-      }).catch(() => {});
+      requestBrowserDocumentFullscreen();
     } else {
       void document.exitFullscreen?.();
     }

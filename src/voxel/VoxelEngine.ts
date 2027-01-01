@@ -287,6 +287,7 @@ export class VoxelEngine {
   private renderScale = 1;
   private lowFpsStreak = 0;
   private readonly nearbyLights: Array<{ src: LightSourcePos; distSq: number }> = [];
+  private readonly onViewportResize = (): void => this.handleResize();
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks, initialIdentity?: { playerId: string; name: string; clanName: string }) {
     this.container = container;
@@ -412,6 +413,9 @@ export class VoxelEngine {
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
+    window.addEventListener('resize', this.onViewportResize);
+    window.addEventListener('orientationchange', this.onViewportResize);
+    document.addEventListener('fullscreenchange', this.onViewportResize);
     this.bindEvents();
 
     this.lastTime = performance.now();
@@ -2233,6 +2237,9 @@ export class VoxelEngine {
 
   public dispose(): void {
     this.disposed = true;
+    window.removeEventListener('resize', this.onViewportResize);
+    window.removeEventListener('orientationchange', this.onViewportResize);
+    document.removeEventListener('fullscreenchange', this.onViewportResize);
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
 

@@ -43,13 +43,13 @@ import {
   loadLocalDeltas,
   loadLocalProfile,
   loadPlayerProfile,
-  loadSharedChunks,
+  loadPlayerWorldChunks,
   loadUnseenRaids,
   markRaidsSeen,
   recordRaidAlert,
   saveLocalDeltas,
   savePlayerProfile,
-  saveSharedDirtyChunks,
+  savePlayerWorldChunks,
   saveWorldObject,
   updateClanMemberCount,
   type ClanRecord,
@@ -418,20 +418,27 @@ function VoxelGame() {
     if (keys.length === 0) return;
     dirtyQueueRef.current.clear();
 
-    saveLocalDeltas(engine.exportChunkDeltas());
+    saveLocalDeltas(engine.exportChunkDeltas(), identity.playerId);
     try {
       const chunkMap = new Map<string, Map<number, number>>();
       for (const k of keys) chunkMap.set(k, engine.getChunkDeltaMap(k));
-      await saveSharedDirtyChunks(identity.playerId, chunkMap);
-    } catch {
-      // Silently retry on next block change while keeping local backup intact
+      await savePlayerWorldChunks(identity.playerId, chunkMap);
+    } catch (err) {
+      keys.forEach((key) => dirtyQueueRef.current.add(key));
+      console.error('Cloud world save failed; changes are queued for retry.', err);
+      if (saveTimerRef.current === null) {
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          void flushSave();
+        }, 5000);
+      }
     }
   }, [identity.playerId]);
 
   const scheduleFastSave = useCallback(
     (dirtyChunkKeys: string[]) => {
       const engine = engineRef.current;
-      if (engine) saveLocalDeltas(engine.exportChunkDeltas());
+      if (engine) saveLocalDeltas(engine.exportChunkDeltas(), identity.playerId);
       for (const k of dirtyChunkKeys) dirtyQueueRef.current.add(k);
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -550,7 +557,9 @@ function VoxelGame() {
             });
             engineRef.current?.upsertFlagSprite(rec);
             socketRef.current?.emit('flag:set', rec);
-            void saveWorldObject('flag', key, rec);
+            void saveWorldObject('flag', key, rec, identity.playerId).catch((err) => {
+              console.error('Cloud flag save failed.', err);
+            });
             showToast(`🚩 ${rec.clanName} bayrağı qoyuldu`);
           }
           if (nextId === BLOCK_ID.AIR && prevId !== BLOCK_ID.AIR) {
@@ -638,9 +647,9 @@ function VoxelGame() {
     engineRef.current = engine;
 
     // 1. Instant local backup load
-    const localDeltas = loadLocalDeltas();
+    const localDeltas = loadLocalDeltas(identity.playerId);
     if (Object.keys(localDeltas).length > 0) engine.loadDeltas(localDeltas);
-    const localProf = loadLocalProfile();
+    const localProf = loadLocalProfile(identity.playerId);
     if (localProf?.clanId) setClanId(localProf.clanId);
     if (localProf?.clanName) setClanName(localProf.clanName);
     if (localProf?.skin) {
@@ -1078,12 +1087,12 @@ function VoxelGame() {
       if (!online) return;
       try {
         const [sharedChunks, myProf, clanList, allBeds, unseen, worldObjs] = await Promise.all([
-          loadSharedChunks(),
+          loadPlayerWorldChunks(identity.playerId),
           loadPlayerProfile(identity.playerId),
           loadAllClans(),
           loadAllPlayerBeds(),
           loadUnseenRaids(identity.playerId),
-          loadAllWorldObjects(),
+          loadAllWorldObjects(identity.playerId),
         ]);
 
         setClans(clanList);
@@ -1091,7 +1100,7 @@ function VoxelGame() {
 
         if (Object.keys(sharedChunks).length > 0) {
           engine.loadDeltas(sharedChunks);
-          saveLocalDeltas(sharedChunks);
+          saveLocalDeltas(engine.exportChunkDeltas(), identity.playerId);
         }
 
         if (Object.keys(worldObjs.chests).length > 0) {
@@ -1188,8 +1197,9 @@ function VoxelGame() {
         cloudLoadedRef.current = true;
 
         if (unseen.length > 0) setRaidAlerts(unseen);
-      } catch {
-        // Offline / local fallback remains active silently
+      } catch (err) {
+        console.error('Cloud world data could not be loaded; using local data.', err);
+        showToast('Bulud dünya məlumatları yüklənmədi; lokal yaddaş istifadə olunur.');
       }
     })();
 
@@ -1673,7 +1683,6 @@ function VoxelGame() {
     sfx.unlock();
     // Fullscreen must be requested inside this tap/click gesture
     ensureFullscreen();
-    initTelegramFullscreen();
     tryLockLandscape();
     if (loadingWorld) return;
     setLoadingWorld(true);
@@ -1710,7 +1719,6 @@ function VoxelGame() {
 
   const handlePrepareMobileScreen = () => {
     ensureFullscreen();
-    initTelegramFullscreen();
     tryLockLandscape();
     applyScreenRotation();
   };
@@ -1781,7 +1789,9 @@ function VoxelGame() {
     });
     sfx.playChest();
     socketRef.current?.emit('chest:update', { key: activeChestKey, slots: nextSlots });
-    void saveWorldObject('chest', activeChestKey, nextSlots);
+    void saveWorldObject('chest', activeChestKey, nextSlots, identity.playerId).catch((err) => {
+      console.error('Cloud chest save failed.', err);
+    });
   };
 
   const handleWithdrawChest = (slotIdx: number) => {
@@ -1805,7 +1815,9 @@ function VoxelGame() {
     });
     sfx.playChest();
     socketRef.current?.emit('chest:update', { key: activeChestKey, slots: nextSlots });
-    void saveWorldObject('chest', activeChestKey, nextSlots);
+    void saveWorldObject('chest', activeChestKey, nextSlots, identity.playerId).catch((err) => {
+      console.error('Cloud chest save failed.', err);
+    });
   };
 
   const handleSaveSign = (data: { text: string; size: 'sm' | 'md' | 'lg'; color: string; bgColor: string }) => {
@@ -1830,7 +1842,9 @@ function VoxelGame() {
     });
     engineRef.current?.upsertSignSprite(rec);
     socketRef.current?.emit('sign:set', rec);
-    void saveWorldObject('sign', key, rec);
+    void saveWorldObject('sign', key, rec, identity.playerId).catch((err) => {
+      console.error('Cloud sign save failed.', err);
+    });
     setActiveSignCoords(null);
     sfx.playPlace();
     showToast('Tabela saxlanıldı!');
