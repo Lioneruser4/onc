@@ -595,7 +595,7 @@ export class VoxelEngine {
         const distSq = dx * dx + dz * dz;
         if (distSq > radiusSq) continue;
         const key = chunkKey(cx, cz);
-        if (this.chunkEntries.has(key)) continue;
+        if (this.chunkEntries.has(key) || this.dirtySet.has(key)) continue;
         entries.push({ key, distSq });
       }
     }
@@ -1255,7 +1255,8 @@ export class VoxelEngine {
       if (prevId === BLOCK_ID.FRUIT) sfx.playEat();
       else if (prevId === BLOCK_ID.GLASS) sfx.playBreak('glass');
       else if (prevId === BLOCK_ID.STONE || prevId === BLOCK_ID.COBBLESTONE || prevId === BLOCK_ID.ORE_SILVER || prevId === BLOCK_ID.ORE_GOLD) sfx.playBreak('stone');
-      else if (prevId === BLOCK_ID.GRASS || prevId === BLOCK_ID.DIRT || prevId === BLOCK_ID.LEAVES) sfx.playBreak('dirt');
+      else if (prevId === BLOCK_ID.GRASS || prevId === BLOCK_ID.DIRT || prevId === BLOCK_ID.LEAVES || prevId === BLOCK_ID.FARMLAND) sfx.playBreak('dirt');
+      else if (prevId >= BLOCK_ID.WHEAT_0 && prevId <= BLOCK_ID.POTATO_2) sfx.playBreak('dirt');
       else sfx.playBreak('wood');
 
       if (prevId === BLOCK_ID.ORE_SILVER) this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'silver');
@@ -1678,6 +1679,33 @@ export class VoxelEngine {
 
   public exportChunkDeltas(): ChunkDeltaMap {
     return this.world.exportSerializedDeltas();
+  }
+
+  // Build nearby chunks ahead of time so the world looks complete when the player enters
+  public preloadStep(maxBuilds = 3): void {
+    this.refreshNearbyChunkQueue();
+    this.flushDirtyQueue(maxBuilds);
+  }
+
+  public getChunkLoadProgress(): number {
+    const pcx = Math.floor(this.pos.x / CHUNK_SIZE);
+    const pcz = Math.floor(this.pos.z / CHUNK_SIZE);
+    const radius = Math.min(this.renderDistance, 6);
+    const rSq = radius * radius;
+    let total = 0;
+    let built = 0;
+    for (let cz = pcz - radius; cz <= pcz + radius; cz++) {
+      if (cz < MIN_CHUNK || cz > MAX_CHUNK) continue;
+      for (let cx = pcx - radius; cx <= pcx + radius; cx++) {
+        if (cx < MIN_CHUNK || cx > MAX_CHUNK) continue;
+        const dx = cx - pcx;
+        const dz = cz - pcz;
+        if (dx * dx + dz * dz > rSq) continue;
+        total++;
+        if (this.chunkEntries.has(chunkKey(cx, cz))) built++;
+      }
+    }
+    return total === 0 ? 1 : built / total;
   }
 
   public getChunkDeltaMap(key: string): Map<number, number> {

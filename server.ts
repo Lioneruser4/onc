@@ -97,7 +97,33 @@ async function startServer() {
   const recentBlocks = new Map<string, number>();
   const signStore = new Map<string, { key: string; wx: number; wy: number; wz: number; text: string; size: string; color: string; bgColor: string; ownerId: string }>();
   const flagStore = new Map<string, { key: string; wx: number; wy: number; wz: number; clanName: string; color: string; ownerId: string }>();
+  // Shared chests: every player can put items in and take items out (gold transfer)
+  const chestStore = new Map<string, { key: string; slots: Array<{ itemId: string; qty: number } | null> }>();
+  // Live clan requests (only owner can accept) and invites (only owner can send)
+  const clanRequests = new Map<string, { playerId: string; playerName: string; clanId: string; clanName: string; ownerId: string }>();
+  const clanInvites = new Map<string, { playerId: string; clanId: string; clanName: string; ownerId: string; ownerName: string }>();
   const chatHistory: ChatMessage[] = [];
+
+  const sendToPlayerId = (playerId: string, event: string, payload: unknown): void => {
+    if (!playerId) return;
+    players.forEach((pl, sid) => {
+      if (pl.playerId === playerId) io.to(sid).emit(event, payload);
+    });
+  };
+
+  // Crops grow in 2 stages (seed -> sprout -> ripe) and sync to everyone
+  const CROP_NEXT: Record<number, number> = { 35: 36, 36: 37, 38: 39, 39: 40, 41: 42, 42: 43 };
+  const scheduleCropGrowth = (key: string, wx: number, wy: number, wz: number, currentId: number, stage: number): void => {
+    const delayMs = stage === 0 ? 45_000 : 60_000;
+    setTimeout(() => {
+      if (recentBlocks.get(key) !== currentId) return;
+      const nextId = CROP_NEXT[currentId];
+      if (!nextId) return;
+      recentBlocks.set(key, nextId);
+      io.emit('block:changed', { wx, wy, wz, blockId: nextId });
+      if (CROP_NEXT[nextId]) scheduleCropGrowth(key, wx, wy, wz, nextId, stage + 1);
+    }, delayMs);
+  };
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, online: players.size, uptime: Math.round(process.uptime()) });
@@ -179,11 +205,19 @@ async function startServer() {
           blocks: sessionBlocks.slice(-4000),
           signs: Array.from(signStore.values()),
           flags: Array.from(flagStore.values()),
+          chests: Array.from(chestStore.values()),
           onlineCount: players.size,
           spawnXZ: !payload?.hasBed && players.size > 1 ? { x: spawnX, z: spawnZ } : null,
         });
 
         socket.broadcast.emit('player:joined', state);
+
+        // Deliver pending clan invite / join requests after reconnect
+        const invite = clanInvites.get(playerId);
+        if (invite) socket.emit('clan:invited', invite);
+        clanRequests.forEach((req) => {
+          if (req.ownerId === playerId) socket.emit('clan:request', req);
+        });
       },
     );
 
@@ -341,7 +375,7 @@ async function startServer() {
       const blockId = Math.floor(Number(payload?.blockId));
       if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
       if (wx < WORLD_MIN || wx > WORLD_MAX || wz < WORLD_MIN || wz > WORLD_MAX || wy < 1 || wy >= 96) return;
-      if (blockId < 0 || blockId > 34) return;
+      if (blockId < 0 || blockId > 60) return;
 
       const key = `${wx},${wy},${wz}`;
       if (recentBlocks.size > 12000 && !recentBlocks.has(key)) {
@@ -349,6 +383,9 @@ async function startServer() {
         if (firstKey) recentBlocks.delete(firstKey);
       }
       recentBlocks.set(key, blockId);
+      if (blockId === 35 || blockId === 38 || blockId === 41) {
+        scheduleCropGrowth(key, wx, wy, wz, blockId, 0);
+      }
       if (blockId === 0) {
         signStore.delete(key);
         flagStore.delete(key);
@@ -452,6 +489,85 @@ async function startServer() {
         if (chatHistory.length > 50) chatHistory.shift();
         io.emit('chat:msg', msg);
       }
+    });
+
+    // Shared chest sync: any player can deposit or withdraw
+    socket.on('chest:update', (payload: { key?: string; slots?: unknown }) => {
+      const p = players.get(socket.id);
+      if (!p) return;
+      const key = sanitizeText(payload?.key, 40);
+      if (!key || !Array.isArray(payload?.slots)) return;
+      const clean: Array<{ itemId: string; qty: number } | null> = [];
+      for (let i = 0; i < 20; i++) {
+        const raw = (payload.slots as unknown[])[i] as { itemId?: unknown; qty?: unknown } | null | undefined;
+        if (raw && typeof raw === 'object' && typeof raw.itemId === 'string') {
+          const qty = Math.max(1, Math.min(99, Math.round(Number(raw.qty) || 1)));
+          clean.push({ itemId: sanitizeText(raw.itemId, 16), qty });
+        } else {
+          clean.push(null);
+        }
+      }
+      const rec = { key, slots: clean };
+      chestStore.set(key, rec);
+      socket.broadcast.emit('chest:updated', rec);
+    });
+
+    // Clan join requests: any player can apply, only the clan owner sees it
+    socket.on('clan:apply', (payload: { clanId?: string; clanName?: string; ownerId?: string }) => {
+      const p = players.get(socket.id);
+      if (!p) return;
+      const clanId = sanitizeText(payload?.clanId, 40);
+      const clanName = sanitizeText(payload?.clanName, 20);
+      const ownerId = sanitizeText(payload?.ownerId, 48);
+      if (!clanId || !ownerId) return;
+      const req = { playerId: p.playerId, playerName: p.name, clanId, clanName, ownerId };
+      clanRequests.set(p.playerId, req);
+      sendToPlayerId(ownerId, 'clan:request', req);
+    });
+
+    // Only the clan owner can invite online players
+    socket.on('clan:invite', (payload: { targetPlayerId?: string; clanId?: string; clanName?: string }) => {
+      const p = players.get(socket.id);
+      if (!p) return;
+      const targetPlayerId = sanitizeText(payload?.targetPlayerId, 48);
+      const clanId = sanitizeText(payload?.clanId, 40);
+      const clanName = sanitizeText(payload?.clanName, 20);
+      if (!targetPlayerId || !clanId || targetPlayerId === p.playerId) return;
+      const inv = { playerId: targetPlayerId, clanId, clanName, ownerId: p.playerId, ownerName: p.name };
+      clanInvites.set(targetPlayerId, inv);
+      sendToPlayerId(targetPlayerId, 'clan:invited', inv);
+    });
+
+    // Owner answers a join request
+    socket.on('clan:request_response', (payload: { targetPlayerId?: string; accepted?: boolean; clanId?: string; clanName?: string }) => {
+      const p = players.get(socket.id);
+      if (!p) return;
+      const targetPlayerId = sanitizeText(payload?.targetPlayerId, 48);
+      const req = clanRequests.get(targetPlayerId);
+      if (!targetPlayerId || !req || req.ownerId !== p.playerId) return;
+      clanRequests.delete(targetPlayerId);
+      sendToPlayerId(targetPlayerId, 'clan:request_result', {
+        accepted: Boolean(payload?.accepted),
+        clanId: req.clanId,
+        clanName: req.clanName,
+      });
+    });
+
+    // Invited player answers the clan owner
+    socket.on('clan:invite_response', (payload: { ownerId?: string; clanId?: string; accepted?: boolean }) => {
+      const p = players.get(socket.id);
+      if (!p) return;
+      const ownerId = sanitizeText(payload?.ownerId, 48);
+      const inv = clanInvites.get(p.playerId);
+      if (!inv) return;
+      clanInvites.delete(p.playerId);
+      if (Boolean(payload?.accepted) && inv.clanId) sendToPlayerId(ownerId || inv.ownerId, 'clan:invite_result', {
+        targetPlayerId: p.playerId,
+        targetName: p.name,
+        accepted: true,
+        clanId: inv.clanId,
+        clanName: inv.clanName,
+      });
     });
 
     socket.on('chat:send', (payload: { text?: string }) => {

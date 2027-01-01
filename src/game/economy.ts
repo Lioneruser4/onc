@@ -8,7 +8,10 @@ export type ItemId =
   | 'clan_flag'
   | 'chest'
   | 'locked_door'
-  | 'sign';
+  | 'sign'
+  | 'wheat'
+  | 'carrot'
+  | 'potato';
 
 export interface ItemStack {
   itemId: ItemId;
@@ -31,6 +34,9 @@ export const ITEMS: Record<ItemId, ItemMeta> = {
   chest: { id: 'chest', name: 'Sandıq', sellPrice: 0, maxStack: 16, color: '#b47b34', emoji: '📦' },
   locked_door: { id: 'locked_door', name: 'Kilitli Qapı', sellPrice: 0, maxStack: 16, color: '#64748b', emoji: '🔒' },
   sign: { id: 'sign', name: 'Tabela', sellPrice: 0, maxStack: 16, color: '#c79856', emoji: '🪧' },
+  wheat: { id: 'wheat', name: 'Buğda', sellPrice: 18, maxStack: 99, color: '#d9b643', emoji: '🌾' },
+  carrot: { id: 'carrot', name: 'Kök', sellPrice: 24, maxStack: 99, color: '#e8782a', emoji: '🥕' },
+  potato: { id: 'potato', name: 'Kartof', sellPrice: 30, maxStack: 99, color: '#a78058', emoji: '🥔' },
 };
 
 export interface ShopProduct {
@@ -81,6 +87,9 @@ export const DEFAULT_ECONOMY: PlayerEconomy = {
     chest: 1,
     locked_door: 1,
     sign: 1,
+    wheat: 0,
+    carrot: 0,
+    potato: 0,
   },
 };
 

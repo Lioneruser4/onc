@@ -96,14 +96,32 @@ export function getTerrainHeight(wx: number, wz: number): number {
   return Math.max(12, Math.min(CHUNK_HEIGHT - 16, Math.round(h)));
 }
 
-function getTreeHeightAt(wx: number, wz: number): number {
-  if (Math.hypot(wx, wz) < 12) return 0;
-  if ((((wx % 7) + 7) % 7) !== 3 || (((wz % 7) + 7) % 7) !== 3) return 0;
-  const r = hash2(wx, wz, 771);
-  if (r < 0.62) return 0;
+interface TreeSpec {
+  trunk: number;
+  kind: 0 | 1 | 2; // 0 = oak, 1 = birch, 2 = spruce
+}
+
+// Natural looking trees: jittered positions (no grid), clustered forests and 3 shapes
+function getTreeAt(wx: number, wz: number): TreeSpec | null {
+  if (Math.hypot(wx, wz) < 13) return null;
+  const CELL = 6;
+  const cx = Math.floor(wx / CELL);
+  const cz = Math.floor(wz / CELL);
+  const r = hash2(cx, cz, 771);
+  // Forests are denser in some areas and sparse in others
+  const forest = fbm(wx * 0.03 + 90, wz * 0.03 - 45);
+  const chance = 0.14 + Math.max(0, forest - 0.4) * 1.15;
+  if (r > chance) return null;
+  const tx = cx * CELL + Math.floor(hash2(cx, cz, 881) * CELL);
+  const tz = cz * CELL + Math.floor(hash2(cx, cz, 883) * CELL);
+  if (wx !== tx || wz !== tz) return null;
   const h = getTerrainHeight(wx, wz);
-  if (h > 36) return 0;
-  return 4 + Math.floor(hash2(wx, wz, 887) * 3);
+  if (h > 37 || h < 13) return null;
+  const kindRoll = hash2(wx, wz, 887);
+  const kind: 0 | 1 | 2 = kindRoll < 0.56 ? 0 : kindRoll < 0.8 ? 1 : 2;
+  const extra = hash2(wx, wz, 889);
+  const trunk = kind === 0 ? 4 + Math.floor(extra * 2) : kind === 1 ? 5 + Math.floor(extra * 2) : 5 + Math.floor(extra * 3);
+  return { trunk, kind };
 }
 
 // Deterministic random silver/gold ore veins underground & inside cliffs
@@ -176,48 +194,99 @@ export class VoxelWorldData {
         }
       }
 
-      // 2. Oak trees + juicy hanging fruits (+20 HP)
-      for (let dz = -2; dz <= CHUNK_SIZE + 1; dz++) {
+      // 2. Natural trees (oak / birch / spruce) + rare hanging fruits (+20 HP)
+      const chunkArr = arr;
+      const placeLeaf = (lx: number, lz: number, y: number, allowFruit: boolean, tx: number, tz: number, ox: number, oz: number) => {
+        if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) return;
+        if (y < 1 || y >= CHUNK_HEIGHT) return;
+        const idx = localIndex(lx, y, lz);
+        if (chunkArr[idx] !== BLOCK_ID.AIR) return;
+        chunkArr[idx] = BLOCK_ID.LEAVES;
+        if (allowFruit && y - 1 >= 1 && (Math.abs(ox) >= 1 || Math.abs(oz) >= 1)) {
+          const fruitRoll = hash2(tx + ox * 3, tz + oz * 5, y + 99);
+          if (fruitRoll > 0.94) {
+            const belowIdx = localIndex(lx, y - 1, lz);
+            if (chunkArr[belowIdx] === BLOCK_ID.AIR) chunkArr[belowIdx] = BLOCK_ID.FRUIT;
+          }
+        }
+      };
+
+      for (let dz = -3; dz <= CHUNK_SIZE + 2; dz++) {
         const twz = baseWZ + dz;
-        for (let dx = -2; dx <= CHUNK_SIZE + 1; dx++) {
+        for (let dx = -3; dx <= CHUNK_SIZE + 2; dx++) {
           const twx = baseWX + dx;
-          const treeH = getTreeHeightAt(twx, twz);
-          if (treeH <= 0) continue;
+          const tree = getTreeAt(twx, twz);
+          if (!tree) continue;
           const groundY = getTerrainHeight(twx, twz);
           if (groundY >= 39) continue;
 
           if (dx >= 0 && dx < CHUNK_SIZE && dz >= 0 && dz < CHUNK_SIZE) {
-            for (let ty = 1; ty <= treeH; ty++) {
+            for (let ty = 1; ty <= tree.trunk; ty++) {
               const y = groundY + ty;
               if (y >= CHUNK_HEIGHT - 1) continue;
               arr[localIndex(dx, y, dz)] = BLOCK_ID.OAK_LOG;
             }
           }
 
-          const topY = groundY + treeH;
-          for (let ly = -2; ly <= 1; ly++) {
-            const radius = ly <= -1 ? 2 : 1;
+          const topY = groundY + tree.trunk;
+          const layer = (ly: number, radius: number, trimCorners: boolean, sparse: boolean, fruit: boolean) => {
             const y = topY + ly;
-            if (y < 1 || y >= CHUNK_HEIGHT) continue;
+            if (y < 1 || y >= CHUNK_HEIGHT) return;
             for (let oz = -radius; oz <= radius; oz++) {
-              const lz = dz + oz;
-              if (lz < 0 || lz >= CHUNK_SIZE) continue;
               for (let ox = -radius; ox <= radius; ox++) {
-                const lx = dx + ox;
-                if (lx < 0 || lx >= CHUNK_SIZE) continue;
-                if (radius === 2 && Math.abs(ox) === 2 && Math.abs(oz) === 2 && (Math.abs(ly) !== 2 || hash2(twx + ox, twz + oz, y) > 0.4)) {
-                  continue;
+                const ax = Math.abs(ox);
+                const az = Math.abs(oz);
+                if (radius >= 2 && ax === 2 && az === 2) {
+                  // Irregular rounded corners instead of a solid cube
+                  if (hash2(twx + ox, twz + oz, 990) > 0.3) continue;
                 }
-                const idx = localIndex(lx, y, lz);
-                if (arr[idx] === BLOCK_ID.AIR) arr[idx] = BLOCK_ID.LEAVES;
+                if (trimCorners && ax === radius && az === radius) continue;
+                if (sparse && ax === radius && az === radius - 1 && hash2(twx + ox, twz + oz, y) > 0.4) continue;
+                placeLeaf(dx + ox, dz + oz, y, fruit, twx, twz, ox, oz);
+              }
+            }
+          };
 
-                if (ly === -2 && (Math.abs(ox) >= 1 || Math.abs(oz) >= 1) && y - 1 >= 1) {
-                  const fruitRoll = hash2(twx + ox * 3, twz + oz * 5, y + 99);
-                  // Apples are rare: only a few trees carry fruit
-                  if (fruitRoll > 0.94) {
-                    const belowIdx = localIndex(lx, y - 1, lz);
-                    if (arr[belowIdx] === BLOCK_ID.AIR) arr[belowIdx] = BLOCK_ID.FRUIT;
+          if (tree.kind === 0) {
+            // Oak: wide rounded crown
+            layer(-2, 2, true, false, true);
+            layer(-1, 2, false, true, true);
+            layer(0, 1, false, true, false);
+            layer(1, 1, true, true, false);
+            placeLeaf(dx, dz, topY + 2, false, twx, twz, 0, 0);
+            placeLeaf(dx + 1, dz, topY + 2, false, twx, twz, 1, 0);
+            placeLeaf(dx - 1, dz, topY + 2, false, twx, twz, -1, 0);
+            placeLeaf(dx, dz + 1, topY + 2, false, twx, twz, 0, 1);
+            placeLeaf(dx, dz - 1, topY + 2, false, twx, twz, 0, -1);
+          } else if (tree.kind === 1) {
+            // Birch: tall narrow crown
+            layer(-1, 2, true, true, true);
+            layer(0, 1, false, true, false);
+            layer(1, 1, false, true, false);
+            layer(2, 1, true, true, false);
+            placeLeaf(dx, dz, topY + 3, false, twx, twz, 0, 0);
+          } else {
+            // Spruce: conical layered pine
+            for (let ly = -1; ly <= 3; ly++) {
+              const y = topY + ly;
+              if (y < 1 || y >= CHUNK_HEIGHT) continue;
+              if (ly === 3) {
+                placeLeaf(dx, dz, y, false, twx, twz, 0, 0);
+                continue;
+              }
+              const radius = ly <= 0 ? 2 : 1;
+              for (let oz = -radius; oz <= radius; oz++) {
+                for (let ox = -radius; ox <= radius; ox++) {
+                  const ax = Math.abs(ox);
+                  const az = Math.abs(oz);
+                  if (radius === 2) {
+                    if (ax + az > 3) continue;
+                    if (ax === 2 && az === 2) continue;
+                    if (ly === 0 && ax + az === 3 && hash2(twx + ox, twz + oz, y) > 0.5) continue;
+                  } else if (ly === 2) {
+                    if (ax === 1 && az === 1) continue;
                   }
+                  placeLeaf(dx + ox, dz + oz, y, false, twx, twz, ox, oz);
                 }
               }
             }

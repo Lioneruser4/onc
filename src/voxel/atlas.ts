@@ -572,6 +572,69 @@ function drawAtlas(canvas: HTMLCanvasElement): void {
 
   // Sign Wood plank
   fillPlanks(ctx, TILE.SIGN_WOOD, 0xc79856, 0x8d6332, 161);
+
+  // Tilled farmland soil with furrow rows
+  {
+    fillNoisy(ctx, TILE.FARMLAND, 0x6b4226, 14, 171);
+    const [ox, oy] = tileOrigin(TILE.FARMLAND);
+    for (let y = 1; y < 16; y += 4) {
+      for (let x = 0; x < 16; x += 2) {
+        putPx(ctx, ox, oy, (x + ((y >> 2) % 2)) % 16, y, 74, 46, 26);
+      }
+    }
+  }
+
+  // Minecraft-style crops with transparent background and 3 growth stages
+  const drawCropTile = (tile: number, kind: 0 | 1 | 2, stage: 0 | 1 | 2) => {
+    const [ox, oy] = tileOrigin(tile);
+    const heights = stage === 0 ? 4 : stage === 1 ? 9 : 15;
+    const cols: Array<[number, number, number]> =
+      kind === 0
+        ? [[106, 190, 58], [140, 210, 72], [217, 182, 67]]
+        : kind === 1
+          ? [[63, 163, 77], [84, 190, 96], [232, 120, 42]]
+          : [[74, 158, 74], [96, 180, 92], [240, 224, 130]];
+    for (let row = 0; row < 4; row++) {
+      const bx = 2 + row * 4 + (row % 2);
+      for (let h = 0; h < heights; h++) {
+        const y = 15 - h;
+        if (kind === 0) {
+          const c = stage === 2 && h >= heights - 4 ? cols[2] : cols[h % 2 === 0 ? 0 : 1];
+          putPx(ctx, ox, oy, bx, y, c[0], c[1], c[2]);
+          if (stage === 2 && h >= heights - 4) {
+            putPx(ctx, ox, oy, bx + 1, y, c[0], c[1], c[2]);
+            putPx(ctx, ox, oy, bx - 1, y - 1, c[0], c[1], c[2], 0.9);
+          }
+        } else {
+          const c = cols[h % 2 === 0 ? 0 : 1];
+          putPx(ctx, ox, oy, bx, y, c[0], c[1], c[2]);
+          if (h > 1 && h < heights - 1 && (h % 2 === 0 || stage === 2)) {
+            putPx(ctx, ox, oy, bx + 1, y, c[0], c[1], c[2]);
+            putPx(ctx, ox, oy, bx - 1, y - 1, c[0], c[1], c[2]);
+          }
+        }
+      }
+      if (stage === 2) {
+        const fl = cols[2];
+        if (kind === 1) {
+          putPx(ctx, ox, oy, bx, 15, fl[0], fl[1], fl[2]);
+          putPx(ctx, ox, oy, bx + 1, 15, fl[0], fl[1], fl[2]);
+        } else if (kind === 2) {
+          putPx(ctx, ox, oy, bx, 15 - heights + 1, fl[0], fl[1], fl[2]);
+          putPx(ctx, ox, oy, bx + 1, 15 - heights + 2, fl[0], fl[1], fl[2]);
+        }
+      }
+    }
+  };
+  drawCropTile(TILE.WHEAT_0, 0, 0);
+  drawCropTile(TILE.WHEAT_1, 0, 1);
+  drawCropTile(TILE.WHEAT_2, 0, 2);
+  drawCropTile(TILE.CARROT_0, 1, 0);
+  drawCropTile(TILE.CARROT_1, 1, 1);
+  drawCropTile(TILE.CARROT_2, 1, 2);
+  drawCropTile(TILE.POTATO_0, 2, 0);
+  drawCropTile(TILE.POTATO_1, 2, 1);
+  drawCropTile(TILE.POTATO_2, 2, 2);
 }
 
 export interface AtlasBundle {
@@ -669,6 +732,12 @@ function renderBlockIcon(atlasCanvas: HTMLCanvasElement, blockId: BlockId): stri
     ctx.fillStyle = '#facc15';
     ctx.fillRect(16, 8, 22, 2);
     ctx.fillRect(16, 22, 22, 2);
+    return c.toDataURL();
+  }
+
+  if (def.shape === 'crop') {
+    const [tx, ty] = tileOrigin(def.tileTop);
+    ctx.drawImage(atlasCanvas, tx, ty, 16, 16, 4, 4, 40, 40);
     return c.toDataURL();
   }
 

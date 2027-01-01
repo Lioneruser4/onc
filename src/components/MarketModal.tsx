@@ -15,7 +15,7 @@ interface MarketModalProps {
 }
 
 export function MarketModal({ economy, onSell, onBuy, onClose }: MarketModalProps) {
-  const sellables: ItemId[] = ['silver', 'gold'];
+  const sellables: ItemId[] = ['silver', 'gold', 'wheat', 'carrot', 'potato'];
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-3" onClick={onClose}>
@@ -37,7 +37,7 @@ export function MarketModal({ economy, onSell, onBuy, onClose }: MarketModalProp
 
         {/* Sell mined ores */}
         <div className="space-y-1.5">
-          <div className="text-[11px] font-semibold text-white/75">Mədən Satışı:</div>
+          <div className="text-[11px] font-semibold text-white/75">Mədən və Məhsul Satışı:</div>
           <div className="grid grid-cols-2 gap-2">
             {sellables.map((id) => {
               const meta = ITEMS[id];

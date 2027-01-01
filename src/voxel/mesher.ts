@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BLOCK_ID, BLOCKS, isOpaqueBlock } from './blocks';
+import { BLOCK_ID, BLOCKS, TILE, isOpaqueBlock } from './blocks';
 import { tileUVs } from './atlas';
 import { CHUNK_HEIGHT, CHUNK_SIZE, VoxelWorldData } from './worldData';
 
@@ -402,6 +402,43 @@ export function buildChunkGeometry(world: VoxelWorldData, cx: number, cz: number
         if (def.shape === 'fruit') {
           pushQuadBox(opaqueBuf, lx, y, lz, 0.25, 0.22, 0.25, 0.75, 0.72, 0.75, def.tileTop, def.tileSide, def.tileBottom, false);
           pushQuadBox(opaqueBuf, lx, y, lz, 0.46, 0.72, 0.46, 0.54, 1.0, 0.54, 9, 9, 9, false);
+          continue;
+        }
+
+        if (def.shape === 'crop') {
+          // Crossed transparent planes; height depends on growth stage
+          const t = def.tileTop;
+          let h = 0.95;
+          if (t === TILE.WHEAT_0 || t === TILE.CARROT_0 || t === TILE.POTATO_0) h = 0.38;
+          else if (t === TILE.WHEAT_1 || t === TILE.CARROT_1 || t === TILE.POTATO_1) h = 0.68;
+          const [u0, v0, u1, v1] = tileUVs(t);
+          const addCropPlane = (ax: number, az: number, bx: number, bz: number) => {
+            const base = transBuf.positions.length / 3;
+            transBuf.positions.push(
+              lx + ax, y, lz + az,
+              lx + bx, y, lz + bz,
+              lx + bx, y + h, lz + bz,
+              lx + ax, y + h, lz + az,
+            );
+            for (let i = 0; i < 4; i++) transBuf.normals.push(0, 1, 0);
+            transBuf.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+            for (let i = 0; i < 4; i++) transBuf.colors.push(0.95, 0.95, 0.95);
+            transBuf.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            // Back face so the crop is visible from both sides
+            const b2 = transBuf.positions.length / 3;
+            transBuf.positions.push(
+              lx + bx, y, lz + bz,
+              lx + ax, y, lz + az,
+              lx + ax, y + h, lz + az,
+              lx + bx, y + h, lz + bz,
+            );
+            for (let i = 0; i < 4; i++) transBuf.normals.push(0, 1, 0);
+            transBuf.uvs.push(u1, v0, u0, v0, u0, v1, u1, v1);
+            for (let i = 0; i < 4; i++) transBuf.colors.push(0.9, 0.9, 0.9);
+            transBuf.indices.push(b2, b2 + 1, b2 + 2, b2, b2 + 2, b2 + 3);
+          };
+          addCropPlane(0.12, 0.12, 0.88, 0.88);
+          addCropPlane(0.88, 0.12, 0.12, 0.88);
           continue;
         }
 
