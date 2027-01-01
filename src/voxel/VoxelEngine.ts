@@ -529,12 +529,16 @@ export class VoxelEngine {
 
   private drawSkyGradient(): void {
     const ctx = this.skyCtx;
-    const top = `#${this.skyTopColor.getHexString()}`;
-    const horizon = `#${this.skyHorizonColor.getHexString()}`;
-    const mid = `#${this.skyTopColor.clone().lerp(this.skyHorizonColor, 0.6).getHexString()}`;
+    const toCss = (color: THREE.Color): string => {
+      const hex = color.getHexString();
+      return hex.startsWith('#') ? hex : `#${hex}`;
+    };
+    const top = toCss(this.skyTopColor);
+    const horizon = toCss(this.skyHorizonColor);
+    const mid = toCss(this.skyTopColor.clone().lerp(this.skyHorizonColor, 0.6));
     const g = ctx.createLinearGradient(0, 0, 0, this.skyCanvas.height);
     g.addColorStop(0, top);
-    g.addColorStop(0.5, `#${mid}`);
+    g.addColorStop(0.5, mid);
     g.addColorStop(0.64, horizon);
     g.addColorStop(1, horizon);
     ctx.fillStyle = g;
