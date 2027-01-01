@@ -9,6 +9,8 @@
         "name": { "type": "string", "maxLength": 32 },
         "clanId": { "type": "string", "maxLength": 40 },
         "clanName": { "type": "string", "maxLength": 20 },
+        "skin": { "type": "string", "maxLength": 42 },
+        "economyJson": { "type": "string", "maxLength": 1024 },
         "hasBed": { "type": "boolean" },
         "bedX": { "type": "number" },
         "bedY": { "type": "number" },

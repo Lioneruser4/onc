@@ -130,6 +130,7 @@ async function startServer() {
   });
 
   io.on('connection', (socket) => {
+    socket.join('world');
     socket.on(
       'player:join',
       (payload: {
@@ -158,14 +159,17 @@ async function startServer() {
         let spawnX = Number.isFinite(payload?.x) ? Number(payload.x) : 0.5;
         let spawnZ = Number.isFinite(payload?.z) ? Number(payload.z) : 6.5;
 
-        // Spawn RIGHT NEXT TO an active player (3–6 blocks away) so players find each other immediately!
+        let spawnAnchor: { x: number; y: number; z: number; onMountain: boolean } | null = null;
         if (!payload?.hasBed && players.size > 0) {
-          const all = Array.from(players.values());
-          const anchor = all[Math.floor(Math.random() * all.length)];
+          const all = Array.from(players.values()).filter((p) => p.playerId !== playerId);
+          const pool = all.length > 0 ? all : Array.from(players.values());
+          const anchor = pool[pool.length - 1];
+          const onMountain = anchor.y >= 34;
           const angle = Math.random() * Math.PI * 2;
-          const dist = 3 + Math.random() * 3;
+          const dist = onMountain ? 50 + Math.random() * 50 : 15 + Math.random() * 10;
           spawnX = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.x + Math.cos(angle) * dist) + 0.5));
           spawnZ = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.z + Math.sin(angle) * dist) + 0.5));
+          spawnAnchor = { x: anchor.x, y: anchor.y, z: anchor.z, onMountain };
         }
 
         const state: PlayerState & { armorTier: number } = {
@@ -208,6 +212,7 @@ async function startServer() {
           chests: Array.from(chestStore.values()),
           onlineCount: players.size,
           spawnXZ: !payload?.hasBed && players.size > 1 ? { x: spawnX, z: spawnZ } : null,
+          spawnAnchor,
         });
 
         socket.broadcast.emit('player:joined', state);
@@ -299,7 +304,7 @@ async function startServer() {
       const now = Date.now();
       if (now - victim.lastHitAt < 320) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
-      if (dist > 6.5) return;
+      if (dist > 3.2) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));
       const armorMult = [1, 0.8, 0.6, 0.4][victim.armorTier] ?? 1;

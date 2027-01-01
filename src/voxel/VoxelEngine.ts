@@ -142,7 +142,7 @@ const GRAVITY = 26;
 const JUMP_VEL = 9.0;
 const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
-const REACH_DISTANCE = 7.5;
+const REACH_DISTANCE = 2.6;
 const CHUNK_CULL_PAD = 14;
 const MAX_VISIBLE_AVATARS = 20;
 
@@ -1086,7 +1086,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = 4.4;
+    let bestDist = 2.6;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {
@@ -1466,6 +1466,76 @@ export class VoxelEngine {
 
   public getPlayerPosition(): { x: number; y: number; z: number } {
     return { x: this.pos.x, y: this.pos.y, z: this.pos.z };
+  }
+
+  // Terrain-aware spawn near another player:
+  // - If anchor is NOT on a mountain: 15–25 blocks away on safe ground
+  // - If anchor IS on a mountain (y >= 34): 50–100 blocks away around the mountain base
+  public spawnNearPlayer(
+    ax: number,
+    ay: number,
+    az: number,
+    forceMountain?: boolean,
+  ): { x: number; y: number; z: number; yaw: number; pitch: number } {
+    const MOUNTAIN_Y = 34;
+    const anchorTerrainH = getTerrainHeight(Math.floor(ax), Math.floor(az));
+    const onMountain = Boolean(forceMountain) || ay >= MOUNTAIN_Y || anchorTerrainH >= MOUNTAIN_Y;
+    const minR = onMountain ? 50 : 15;
+    const maxR = onMountain ? 100 : 25;
+
+    let best: { x: number; y: number; z: number; score: number } | null = null;
+    const samples = onMountain ? 64 : 40;
+    const baseAngle = Math.random() * Math.PI * 2;
+
+    for (let i = 0; i < samples; i++) {
+      const angle = baseAngle + (i / samples) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+      const dist = minR + Math.random() * (maxR - minR);
+      const wx = Math.floor(ax + Math.cos(angle) * dist);
+      const wz = Math.floor(az + Math.sin(angle) * dist);
+      if (wx < WORLD_MIN_X + 6 || wx > WORLD_MAX_X - 6 || wz < WORLD_MIN_Z + 6 || wz > WORLD_MAX_Z - 6) {
+        continue;
+      }
+
+      const th = getTerrainHeight(wx, wz);
+      let groundY = th;
+      for (let y = Math.min(CHUNK_HEIGHT - 3, th + 12); y >= 1; y--) {
+        const bid = this.world.getBlock(wx, y, wz);
+        if (bid === BLOCK_ID.LEAVES || bid === BLOCK_ID.FRUIT) continue;
+        if (isSolidBlock(bid)) {
+          groundY = y;
+          break;
+        }
+      }
+
+      const spawnY = groundY + 1;
+      if (isSolidBlock(this.world.getBlock(wx, spawnY, wz)) || isSolidBlock(this.world.getBlock(wx, spawnY + 1, wz))) {
+        continue;
+      }
+
+      let score = th < MOUNTAIN_Y ? 100 : 20;
+      score -= Math.abs(th - GROUND_Y) * 1.4;
+      if (groundY === th) score += 12;
+      if (!onMountain) score -= Math.abs(dist - 20) * 0.5;
+      if (!best || score > best.score) {
+        best = { x: wx + 0.5, y: spawnY + 0.05, z: wz + 0.5, score };
+      }
+    }
+
+    if (best) {
+      this.pos.set(best.x, best.y, best.z);
+    } else {
+      const fallbackDist = onMountain ? 68 : 20;
+      const fx = Math.max(WORLD_MIN_X + 6, Math.min(WORLD_MAX_X - 6, Math.floor(ax + fallbackDist)));
+      const fz = Math.max(WORLD_MIN_Z + 6, Math.min(WORLD_MAX_Z - 6, Math.floor(az)));
+      this.pos.set(fx + 0.5, getTerrainHeight(fx, fz) + 1.05, fz + 0.5);
+    }
+
+    this.yaw = Math.atan2(-(ax - this.pos.x), -(az - this.pos.z));
+    this.pitch = onMountain ? 0.04 : -0.06;
+    this.vel.set(0, 0, 0);
+    this.grounded = true;
+    this.updateCameraTransform();
+    return { x: this.pos.x, y: this.pos.y, z: this.pos.z, yaw: this.yaw, pitch: this.pitch };
   }
 
   // Smart safe respawn around a saved bed coordinate (even if bed is broken or covered with blocks!)

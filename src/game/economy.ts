@@ -126,26 +126,63 @@ const CHESTS_KEY = 'craftworld_chests_v1';
 const SIGNS_KEY = 'craftworld_signs_v1';
 const FLAGS_KEY = 'craftworld_flags_v1';
 
-export function loadEconomy(): PlayerEconomy {
+export function serializeEconomy(e: PlayerEconomy): string {
+  return JSON.stringify({
+    c: Math.max(0, Math.floor(e.coins)),
+    p: e.pickaxeTier,
+    s: e.swordTier,
+    a: e.armorTier,
+    b: e.bag,
+  });
+}
+
+export function parseEconomy(raw: string | undefined | null): PlayerEconomy | null {
+  if (!raw || typeof raw !== 'string') return null;
   try {
-    const raw = window.localStorage.getItem(ECON_KEY);
-    if (!raw) return structuredClone(DEFAULT_ECONOMY);
-    const p = JSON.parse(raw) as Partial<PlayerEconomy>;
-    return {
-      coins: typeof p.coins === 'number' ? Math.max(0, Math.floor(p.coins)) : 50,
-      pickaxeTier: (p.pickaxeTier ?? 0) as ToolTier,
-      swordTier: (p.swordTier ?? 0) as ToolTier,
-      armorTier: (p.armorTier ?? 0) as ToolTier,
-      bag: { ...DEFAULT_ECONOMY.bag, ...(p.bag || {}) },
+    const parsed = JSON.parse(raw) as {
+      c?: number;
+      coins?: number;
+      p?: number;
+      pickaxeTier?: number;
+      s?: number;
+      swordTier?: number;
+      a?: number;
+      armorTier?: number;
+      b?: Partial<Record<ItemId, number>>;
+      bag?: Partial<Record<ItemId, number>>;
     };
+    const coins = typeof parsed.c === 'number' ? parsed.c : parsed.coins;
+    const pick = (parsed.p ?? parsed.pickaxeTier ?? 0) as ToolTier;
+    const sword = (parsed.s ?? parsed.swordTier ?? 0) as ToolTier;
+    const armor = (parsed.a ?? parsed.armorTier ?? 0) as ToolTier;
+    const bagSrc = parsed.b ?? parsed.bag ?? {};
+    return {
+      coins: typeof coins === 'number' && Number.isFinite(coins) ? Math.max(0, Math.floor(coins)) : 50,
+      pickaxeTier: Math.max(0, Math.min(3, Math.round(pick))) as ToolTier,
+      swordTier: Math.max(0, Math.min(3, Math.round(sword))) as ToolTier,
+      armorTier: Math.max(0, Math.min(3, Math.round(armor))) as ToolTier,
+      bag: { ...DEFAULT_ECONOMY.bag, ...bagSrc },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function loadEconomy(playerId?: string): PlayerEconomy {
+  try {
+    const key = playerId ? `${ECON_KEY}_${playerId}` : ECON_KEY;
+    const raw = window.localStorage.getItem(key) ?? (playerId ? null : window.localStorage.getItem(ECON_KEY));
+    if (!raw) return structuredClone(DEFAULT_ECONOMY);
+    return parseEconomy(raw) ?? structuredClone(DEFAULT_ECONOMY);
   } catch {
     return structuredClone(DEFAULT_ECONOMY);
   }
 }
 
-export function saveEconomy(e: PlayerEconomy): void {
+export function saveEconomy(e: PlayerEconomy, playerId?: string): void {
   try {
-    window.localStorage.setItem(ECON_KEY, JSON.stringify(e));
+    const key = playerId ? `${ECON_KEY}_${playerId}` : ECON_KEY;
+    window.localStorage.setItem(key, JSON.stringify(e));
   } catch {
     // Ignore storage errors
   }

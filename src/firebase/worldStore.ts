@@ -27,6 +27,7 @@ export interface PlayerProfile {
   clanId: string;
   clanName: string;
   skin?: string;
+  economyJson?: string;
   hasBed: boolean;
   bedX: number;
   bedY: number;
@@ -129,11 +130,14 @@ export function clearLocalDeltas(): void {
   }
 }
 
-export function loadLocalProfile(): Partial<PlayerProfile> | null {
+export function loadLocalProfile(playerId?: string): Partial<PlayerProfile> | null {
   try {
-    const raw = window.localStorage.getItem(LOCAL_PROFILE_KEY);
+    const key = playerId ? `${LOCAL_PROFILE_KEY}_${playerId}` : LOCAL_PROFILE_KEY;
+    const raw = window.localStorage.getItem(key) ?? (playerId ? null : window.localStorage.getItem(LOCAL_PROFILE_KEY));
     if (!raw) return null;
-    return JSON.parse(raw) as Partial<PlayerProfile>;
+    const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
+    if (playerId && parsed.playerId && parsed.playerId !== playerId) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -141,7 +145,7 @@ export function loadLocalProfile(): Partial<PlayerProfile> | null {
 
 export function saveLocalProfile(profile: PlayerProfile): void {
   try {
-    window.localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(profile));
+    window.localStorage.setItem(`${LOCAL_PROFILE_KEY}_${profile.playerId}`, JSON.stringify(profile));
   } catch {
     // Ignore
   }
@@ -207,6 +211,7 @@ export async function loadPlayerProfile(playerId: string): Promise<PlayerProfile
       clanId: String(d.clanId || ''),
       clanName: String(d.clanName || ''),
       skin: typeof d.skin === 'string' ? d.skin : '',
+      economyJson: typeof d.economyJson === 'string' ? d.economyJson : '',
       hasBed: Boolean(d.hasBed),
       bedX: Number(d.bedX || 0),
       bedY: Number(d.bedY || 23),
@@ -227,6 +232,7 @@ export async function savePlayerProfile(profile: PlayerProfile): Promise<void> {
       clanId: profile.clanId.slice(0, 40),
       clanName: profile.clanName.slice(0, 20),
       skin: (profile.skin || '').slice(0, 42),
+      economyJson: (profile.economyJson || '').slice(0, 1024),
       hasBed: Boolean(profile.hasBed),
       bedX: Math.max(-512, Math.min(512, Math.round(profile.bedX))),
       bedY: Math.max(0, Math.min(128, Math.round(profile.bedY))),

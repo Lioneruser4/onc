@@ -606,13 +606,16 @@ function VoxelGame() {
       engine.spawnSafelyNear(localProf.bedX, localProf.bedY, localProf.bedZ);
     }
 
-    // 2. Connect real Socket.io multiplayer server (Render or local dev)
-    const serverUrl =
-      (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim() ||
-      (window.location.hostname.includes('github.io') ? DEFAULT_RENDER_URL : window.location.origin);
+    // 2. Connect EVERY device (Telegram phone, PC, browser, GitHub Pages) to the SAME shared multiplayer server
+    const envServer = (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim().replace(/\/+$/, '');
+    const serverUrl = envServer || DEFAULT_RENDER_URL;
     const socket = io(serverUrl, {
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 10,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1200,
+      reconnectionDelayMax: 5000,
+      timeout: 15000,
     });
     socketRef.current = socket;
     voice.attachSocket(socket);
@@ -682,6 +685,7 @@ function VoxelGame() {
         chests?: Array<{ key: string; slots: ChestSlots }>;
         onlineCount?: number;
         spawnXZ?: { x: number; z: number } | null;
+        spawnAnchor?: { x: number; y: number; z: number; onMountain?: boolean } | null;
       }) => {
         setChatMessages(data.chat || []);
         for (const b of data.blocks || []) {
@@ -733,8 +737,31 @@ function VoxelGame() {
           })),
         );
         setOnlineCount(data.onlineCount ?? 1 + (data.players?.length || 0));
-        if (!localProf?.hasBed && !homeBedRef.current.hasBed && data.spawnXZ) {
-          engine.spawnSafelyNear(data.spawnXZ.x, 45, data.spawnXZ.z);
+        if (!localProf?.hasBed && !homeBedRef.current.hasBed) {
+          const fallbackPlayer = (data.players || []).find((p) => p.playerId !== identity.playerId) ?? data.players?.[0];
+          const anchor =
+            data.spawnAnchor ??
+            (fallbackPlayer
+              ? {
+                  x: fallbackPlayer.x,
+                  y: fallbackPlayer.y,
+                  z: fallbackPlayer.z,
+                  onMountain: fallbackPlayer.y >= 34,
+                }
+              : null);
+          if (anchor) {
+            const placed = engine.spawnNearPlayer(anchor.x, anchor.y, anchor.z, anchor.onMountain);
+            socket.emit('player:move', {
+              x: placed.x,
+              y: placed.y,
+              z: placed.z,
+              yaw: placed.yaw,
+              pitch: placed.pitch,
+              moving: false,
+            });
+          } else if (data.spawnXZ) {
+            engine.spawnSafelyNear(data.spawnXZ.x, 45, data.spawnXZ.z);
+          }
         }
       },
     );
