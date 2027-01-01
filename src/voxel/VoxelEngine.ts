@@ -73,10 +73,26 @@ export interface EngineCallbacks {
   onAttackPlayer?: (targetSocketId: string, targetPlayerId: string, targetName: string) => void;
   onOpenChest?: (wx: number, wy: number, wz: number) => void;
   onEditSign?: (wx: number, wy: number, wz: number) => void;
-  onOreMined?: (wx: number, wy: number, wz: number, ore: 'silver' | 'gold') => void;
+  onOreMined?: (wx: number, wy: number, wz: number, ore: 'silver' | 'gold' | 'diamond') => void;
   onMineDenied?: (msg: string) => void;
   canPlaceBlock?: (blockId: number) => boolean;
+  onPickupItem?: (itemId: string, qty: number) => void;
 }
+
+const PICKUP_COLORS: Record<string, number> = {
+  silver: 0xcbd5e1,
+  gold: 0xfacc15,
+  diamond: 0x38bdf8,
+  wheat: 0xd9b643,
+  carrot: 0xe8782a,
+  potato: 0xa78058,
+  chest: 0xb47b34,
+  big_chest: 0x9a6a2c,
+  locked_door: 0x64748b,
+  hard_stone: 0x4c1d95,
+  sign: 0xc89a5c,
+  clan_flag: 0xef4444,
+};
 
 interface ChunkRenderEntry {
   cx: number;
@@ -288,6 +304,25 @@ export class VoxelEngine {
   }> = [];
   private readonly particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
 
+  // Dropped items that scatter, bounce and gather in a small pile on the ground
+  private readonly pickupGroup = new THREE.Group();
+  private readonly pickupGeo = new THREE.BoxGeometry(1, 1, 1);
+  private readonly pickups: Array<{
+    mesh: THREE.Mesh;
+    itemId: string;
+    qty: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    settled: boolean;
+    bounces: number;
+    bob: number;
+    bornAt: number;
+    baseY: number;
+    targetX: number;
+    targetZ: number;
+  }> = [];
+
   // Player state (grounded survival only — NO fly mode!)
   private pos = new THREE.Vector3(0.5, getTerrainHeight(0, 6) + 1.05, 6.5);
   private vel = new THREE.Vector3();
@@ -462,6 +497,7 @@ export class VoxelEngine {
       this.scene.add(mesh);
       this.particlePool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0 });
     }
+    this.scene.add(this.pickupGroup);
 
     this.refreshNearbyChunkQueue();
     this.flushDirtyQueue(6);
@@ -915,6 +951,97 @@ export class VoxelEngine {
     }
   }
 
+  public dropPickups(wx: number, wy: number, wz: number, drops: Array<{ itemId: string; qty: number }>): void {
+    const cx = wx + 0.5;
+    const cz = wz + 0.5;
+    let idx = 0;
+    for (const d of drops) {
+      if (!d || !d.itemId || d.qty <= 0) continue;
+      const color = PICKUP_COLORS[d.itemId] ?? 0xfacc15;
+      const mat = new THREE.MeshLambertMaterial({ color });
+      const mesh = new THREE.Mesh(this.pickupGeo, mat);
+      const size = 0.34;
+      mesh.scale.set(size, size, size);
+      mesh.position.set(cx, wy + 0.45, cz);
+      this.pickupGroup.add(mesh);
+      const ang = (idx / Math.max(1, drops.length)) * Math.PI * 2 + Math.random() * 0.7;
+      const spd = 1.5 + Math.random() * 1.8;
+      idx++;
+      this.pickups.push({
+        mesh,
+        itemId: d.itemId,
+        qty: d.qty,
+        vx: Math.cos(ang) * spd,
+        vy: 2.6 + Math.random() * 2.0,
+        vz: Math.sin(ang) * spd,
+        settled: false,
+        bounces: 0,
+        bob: Math.random() * Math.PI * 2,
+        bornAt: performance.now(),
+        baseY: wy + 0.6,
+        targetX: cx + (Math.random() - 0.5) * 0.9,
+        targetZ: cz + (Math.random() - 0.5) * 0.9,
+      });
+    }
+  }
+
+  private updatePickups(dt: number): void {
+    if (this.pickups.length === 0) return;
+    const px = this.pos.x;
+    const py = this.pos.y + 0.9;
+    const pz = this.pos.z;
+    const now = performance.now();
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const pk = this.pickups[i];
+      const pos = pk.mesh.position;
+      if (!pk.settled) {
+        pk.vy -= 20 * dt;
+        pos.x += pk.vx * dt;
+        pos.y += pk.vy * dt;
+        pos.z += pk.vz * dt;
+        const footBlockY = Math.floor(pos.y - 0.18);
+        if (
+          pk.vy <= 0 &&
+          isSolidBlock(this.world.getBlock(Math.floor(pos.x), footBlockY, Math.floor(pos.z))) &&
+          pos.y <= footBlockY + 1 + 0.18
+        ) {
+          pos.y = footBlockY + 1 + 0.18;
+          pk.bounces++;
+          if (pk.bounces >= 2) {
+            pk.settled = true;
+            pk.baseY = pos.y;
+          } else {
+            pk.vx *= 0.35;
+            pk.vz *= 0.35;
+            pk.vy = 1.8 + Math.random() * 1.2;
+          }
+        }
+        if (pos.y < 1.1) {
+          pos.y = 1.1;
+          pk.settled = true;
+          pk.baseY = 1.1;
+        }
+      } else {
+        // All items gather into a small pile on the ground
+        pos.x += (pk.targetX - pos.x) * Math.min(1, dt * 4);
+        pos.z += (pk.targetZ - pos.z) * Math.min(1, dt * 4);
+        pos.y = pk.baseY + 0.06 + Math.sin(now * 0.003 + pk.bob) * 0.05;
+        pk.mesh.rotation.y += dt * 1.8;
+      }
+      if (now - pk.bornAt > 350) {
+        const dx = pos.x - px;
+        const dy = pos.y - py;
+        const dz = pos.z - pz;
+        if (dx * dx + dy * dy + dz * dz < 1.6 * 1.6) {
+          this.pickupGroup.remove(pk.mesh);
+          (pk.mesh.material as THREE.Material).dispose();
+          this.pickups.splice(i, 1);
+          this.callbacks.onPickupItem?.(pk.itemId, pk.qty);
+        }
+      }
+    }
+  }
+
   // Fast DDA voxel raycast
   private raycastVoxel(): RaycastHit | null {
     this.camera.getWorldDirection(this.camForward);
@@ -1305,16 +1432,16 @@ export class VoxelEngine {
     }
     const c = document.createElement('canvas');
     c.width = 512;
-    c.height = 200;
+    c.height = 352;
     const ctx = c.getContext('2d')!;
-    // Wooden labeled board on the clan flag pole
+    // Wooden labeled board fitted to the flag cloth shape
     ctx.fillStyle = '#3b2410';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.strokeStyle = '#111827';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(5, 5, c.width - 10, c.height - 10);
+    ctx.lineWidth = 12;
+    ctx.strokeRect(6, 6, c.width - 12, c.height - 12);
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    ctx.fillRect(26, 102, 460, 4);
+    ctx.fillRect(26, 176, 460, 5);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -1330,28 +1457,29 @@ export class VoxelEngine {
     // Top line: owner username, e.g. "EV Sahibi Xaliq"
     const ownerName = (flag.ownerName || '').trim();
     const topLine = ownerName ? `EV Sahibi ${ownerName}` : 'EV Sahibi';
-    fitFont(topLine, 450, 46);
-    ctx.lineWidth = 8;
+    fitFont(topLine, 450, 62);
+    ctx.lineWidth = 10;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.strokeText(topLine, 256, 60);
+    ctx.strokeText(topLine, 256, 88);
     ctx.fillStyle = '#facc15';
-    ctx.fillText(topLine, 256, 60);
+    ctx.fillText(topLine, 256, 88);
 
     // Bottom line: RED clan name
     const clan = flag.clanName || 'KLAN';
-    fitFont(clan, 450, 54);
-    ctx.lineWidth = 9;
+    fitFont(clan, 450, 72);
+    ctx.lineWidth = 11;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.strokeText(clan, 256, 148);
+    ctx.strokeText(clan, 256, 262);
     ctx.fillStyle = '#ff3838';
-    ctx.fillText(clan, 256, 148);
+    ctx.fillText(clan, 256, 262);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
     const sp = new THREE.Sprite(mat);
-    sp.scale.set(1.75, 0.68, 1);
-    sp.position.set(flag.wx + 0.98, flag.wy + 1.42, flag.wz + 0.5);
+    // Match the cloth box (0.54..1.38 wide, 1.05..1.75 high) on the pole
+    sp.scale.set(0.84, 0.58, 1);
+    sp.position.set(flag.wx + 0.96, flag.wy + 1.4, flag.wz + 0.5);
     this.scene.add(sp);
     this.flagSprites.set(flag.key, sp);
   }
@@ -1462,8 +1590,16 @@ export class VoxelEngine {
       else if (prevId >= BLOCK_ID.WHEAT_0 && prevId <= BLOCK_ID.POTATO_2) sfx.playBreak('dirt');
       else sfx.playBreak('wood');
 
-      if (prevId === BLOCK_ID.ORE_SILVER) this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'silver');
-      else if (prevId === BLOCK_ID.ORE_GOLD) this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'gold');
+      if (prevId === BLOCK_ID.ORE_SILVER) {
+        this.dropPickups(hit.x, hit.y, hit.z, [{ itemId: 'silver', qty: 1 }]);
+        this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'silver');
+      } else if (prevId === BLOCK_ID.ORE_GOLD) {
+        this.dropPickups(hit.x, hit.y, hit.z, [{ itemId: 'gold', qty: 1 }]);
+        this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'gold');
+      } else if (prevId === BLOCK_ID.ORE_DIAMOND) {
+        this.dropPickups(hit.x, hit.y, hit.z, [{ itemId: 'diamond', qty: 1 }]);
+        this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'diamond');
+      }
 
       if (prevId === BLOCK_ID.SIGN) this.removeSignSprite(hitKey);
       if (prevId === BLOCK_ID.CLAN_FLAG) this.removeFlagSprite(hitKey);
@@ -1492,13 +1628,41 @@ export class VoxelEngine {
     if (!hit) return;
 
     // Interacting with existing Chest or Sign opens its UI!
-    if (hit.blockId === BLOCK_ID.CHEST) {
+    if (hit.blockId === BLOCK_ID.CHEST || hit.blockId === BLOCK_ID.BIG_CHEST) {
       sfx.playChest();
       this.callbacks.onOpenChest?.(hit.x, hit.y, hit.z);
       return;
     }
     if (hit.blockId === BLOCK_ID.SIGN) {
       this.callbacks.onEditSign?.(hit.x, hit.y, hit.z);
+      return;
+    }
+
+    // Wooden and steel doors open and close when tapped
+    if (
+      hit.blockId === BLOCK_ID.WOOD_DOOR ||
+      hit.blockId === BLOCK_ID.WOOD_DOOR_OPEN ||
+      hit.blockId === BLOCK_ID.LOCKED_DOOR ||
+      hit.blockId === BLOCK_ID.LOCKED_DOOR_OPEN
+    ) {
+      const nextId =
+        hit.blockId === BLOCK_ID.WOOD_DOOR
+          ? BLOCK_ID.WOOD_DOOR_OPEN
+          : hit.blockId === BLOCK_ID.WOOD_DOOR_OPEN
+            ? BLOCK_ID.WOOD_DOOR
+            : hit.blockId === BLOCK_ID.LOCKED_DOOR
+              ? BLOCK_ID.LOCKED_DOOR_OPEN
+              : BLOCK_ID.LOCKED_DOOR;
+      this.handSwing = 0.22;
+      this.localAvatar.triggerSwing();
+      this.callbacks.onSwing?.();
+      const dirtyDoor = this.world.setBlock(hit.x, hit.y, hit.z, nextId);
+      if (dirtyDoor.length > 0) {
+        sfx.playPlace();
+        for (const k of dirtyDoor) this.enqueueDirtyImmediate(k);
+        this.flushDirtyQueue(dirtyDoor.length);
+        this.callbacks.onBlockChanged(hit.x, hit.y, hit.z, hit.blockId, nextId, dirtyDoor);
+      }
       return;
     }
 
@@ -2232,6 +2396,7 @@ export class VoxelEngine {
 
     this.updatePhysics(dt);
     this.updateParticles(dt);
+    this.updatePickups(dt);
 
     // Crisp direct remote player interpolation with zero overshoot
     const lerpK = 1 - Math.exp(-dt * 45);
@@ -2351,7 +2516,7 @@ export class VoxelEngine {
       const bed = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.BED
         ? { x: this.currentTarget.x, y: this.currentTarget.y, z: this.currentTarget.z }
         : null;
-      const chest = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.CHEST
+      const chest = this.currentTarget && (this.currentTarget.blockId === BLOCK_ID.CHEST || this.currentTarget.blockId === BLOCK_ID.BIG_CHEST)
         ? { x: this.currentTarget.x, y: this.currentTarget.y, z: this.currentTarget.z }
         : null;
       const sign = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.SIGN
@@ -2456,6 +2621,9 @@ export class VoxelEngine {
     for (const t of this.crackTextures) t.dispose();
     this.particleGeo.dispose();
     for (const p of this.particlePool) (p.mesh.material as THREE.Material).dispose();
+    for (const pk of this.pickups) (pk.mesh.material as THREE.Material).dispose();
+    this.pickups.length = 0;
+    this.pickupGeo.dispose();
     this.envRT.dispose();
     this.renderer.dispose();
     if (dom.parentNode === this.container) this.container.removeChild(dom);

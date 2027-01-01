@@ -6,7 +6,7 @@ interface InventoryModalProps {
   onClose: () => void;
 }
 
-const ORDER: ItemId[] = ['gold', 'silver', 'wheat', 'carrot', 'potato', 'chest', 'locked_door', 'sign', 'clan_flag'];
+const ORDER: ItemId[] = ['diamond', 'gold', 'silver', 'wheat', 'carrot', 'potato', 'chest', 'big_chest', 'locked_door', 'hard_stone', 'sign', 'clan_flag'];
 
 export function InventoryModal({ economy, onClose }: InventoryModalProps) {
   return (

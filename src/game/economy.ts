@@ -5,9 +5,12 @@ export type ToolTier = 0 | 1 | 2 | 3; // 0 = Starter/Wood, 1 = Iron, 2 = Gold, 3
 export type ItemId =
   | 'silver'
   | 'gold'
+  | 'diamond'
   | 'clan_flag'
   | 'chest'
+  | 'big_chest'
   | 'locked_door'
+  | 'hard_stone'
   | 'sign'
   | 'wheat'
   | 'carrot'
@@ -28,11 +31,14 @@ export interface ItemMeta {
 }
 
 export const ITEMS: Record<ItemId, ItemMeta> = {
-  silver: { id: 'silver', name: 'Gümüş', sellPrice: 5, maxStack: 99, color: '#cbd5e1', emoji: 'Ag' },
-  gold: { id: 'gold', name: 'Qızıl', sellPrice: 12, maxStack: 99, color: '#facc15', emoji: 'Au' },
+  silver: { id: 'silver', name: 'Gümüş', sellPrice: 8, maxStack: 99, color: '#cbd5e1', emoji: 'Ag' },
+  gold: { id: 'gold', name: 'Qızıl', sellPrice: 45, maxStack: 99, color: '#facc15', emoji: 'Au' },
+  diamond: { id: 'diamond', name: 'Elmas', sellPrice: 120, maxStack: 99, color: '#38bdf8', emoji: '💎' },
   clan_flag: { id: 'clan_flag', name: 'Klan Bayrağı', sellPrice: 0, maxStack: 16, color: '#ef4444', emoji: '🚩' },
   chest: { id: 'chest', name: 'Sandıq', sellPrice: 0, maxStack: 16, color: '#b47b34', emoji: '📦' },
+  big_chest: { id: 'big_chest', name: 'Böyük Sandıq', sellPrice: 0, maxStack: 16, color: '#9a6a2c', emoji: '🧰' },
   locked_door: { id: 'locked_door', name: 'Çelik Qapı', sellPrice: 0, maxStack: 16, color: '#64748b', emoji: '🔒' },
+  hard_stone: { id: 'hard_stone', name: 'Möhkəm Daş', sellPrice: 0, maxStack: 16, color: '#4c1d95', emoji: '🪨' },
   sign: { id: 'sign', name: 'Tabela', sellPrice: 0, maxStack: 16, color: '#c79856', emoji: '🪧' },
   wheat: { id: 'wheat', name: 'Buğda', sellPrice: 6, maxStack: 99, color: '#d9b643', emoji: '🌾' },
   carrot: { id: 'carrot', name: 'Kök', sellPrice: 8, maxStack: 99, color: '#e8782a', emoji: '🥕' },
@@ -48,6 +54,8 @@ export interface ShopProduct {
   name: string;
   desc: string;
   price: number;
+  costGold?: number;
+  costDiamond?: number;
   color: string;
 }
 
@@ -59,8 +67,10 @@ export const SHOP_CATALOG: ShopProduct[] = [
   { id: 'iron_armor', kind: 'armor', tier: 2, name: 'Dəmir Zireh', desc: '-40% zərər azaldır', price: 360, color: '#94a3b8' },
   { id: 'diamond_pick', kind: 'pickaxe', tier: 3, name: 'Almaz Kazma', desc: 'Ən sürətli qazma!', price: 850, color: '#38bdf8' },
   { id: 'diamond_armor', kind: 'armor', tier: 3, name: 'Almaz Zireh', desc: '-60% zərər azaldır', price: 1200, color: '#22d3ee' },
-  { id: 'buy_chest', kind: 'item', itemId: 'chest', qty: 1, name: 'Möhkəm Sandıq (20 yer)', desc: 'Çox dözümlü • pulla alınır', price: 60, color: '#b47b34' },
-  { id: 'buy_door', kind: 'item', itemId: 'locked_door', qty: 1, name: 'Çelik Qapı', desc: 'Çox çətin qırılır • pulla alınır', price: 120, color: '#64748b' },
+  { id: 'buy_chest', kind: 'item', itemId: 'chest', qty: 1, name: 'Sandıq (20 yer)', desc: 'Çox dözümlü • 6 zərbə', price: 60, color: '#b47b34' },
+  { id: 'buy_big_chest', kind: 'item', itemId: 'big_chest', qty: 1, name: 'Böyük Sandıq (40 yer)', desc: '3 qızıl ilə alınır • 40 yer', price: 0, costGold: 3, color: '#9a6a2c' },
+  { id: 'buy_door', kind: 'item', itemId: 'locked_door', qty: 1, name: 'Çelik Qapı', desc: '5 qızıl ilə alınır • çox çətin qırılır', price: 0, costGold: 5, color: '#64748b' },
+  { id: 'buy_hard_stone', kind: 'item', itemId: 'hard_stone', qty: 1, name: 'Möhkəm Daş', desc: '2 elmas ilə alınır • çox çox çətin qırılır', price: 0, costDiamond: 2, color: '#4c1d95' },
   { id: 'buy_sign', kind: 'item', itemId: 'sign', qty: 1, name: 'Tabela (Yazı)', desc: 'Girişə rəngli yazı qoy', price: 25, color: '#c79856' },
 ];
 
@@ -80,9 +90,12 @@ export const DEFAULT_ECONOMY: PlayerEconomy = {
   bag: {
     silver: 0,
     gold: 0,
+    diamond: 0,
     clan_flag: 0,
     chest: 1,
+    big_chest: 0,
     locked_door: 1,
+    hard_stone: 0,
     sign: 1,
     wheat: 0,
     carrot: 0,
@@ -115,8 +128,8 @@ export interface FlagRecord {
 
 export type ChestSlots = Array<ItemStack | null>; // Always length 20
 
-export function createEmptyChest(): ChestSlots {
-  return Array.from({ length: 20 }, () => null);
+export function createEmptyChest(count = 20): ChestSlots {
+  return Array.from({ length: count }, () => null);
 }
 
 const ECON_KEY = 'craftworld_economy_v1';

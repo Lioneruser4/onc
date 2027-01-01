@@ -19,7 +19,7 @@ export function ChestModal({ slots, bag, onDeposit, onWithdraw, onClose }: Chest
         <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
           <div className="flex items-center gap-2">
             <Package className="h-4 w-4 text-amber-400" />
-            <h2 className="font-pixel text-xs sm:text-sm text-amber-300">SANDIQ (20 YER)</h2>
+            <h2 className="font-pixel text-xs sm:text-sm text-amber-300">SANDIQ ({slots.length} YER)</h2>
           </div>
           <button type="button" onClick={onClose} className="mc-btn flex h-7 w-7 items-center justify-center rounded-md cursor-pointer">
             <X className="h-4 w-4" />

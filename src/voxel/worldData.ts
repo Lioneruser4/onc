@@ -134,10 +134,13 @@ function pickStoneOrOre(wx: number, wy: number, wz: number, h: number): number {
   // Vein clusters: same hash for a 2x2x2 cell so ores appear in small random pockets
   const cellR = hash3(Math.floor(wx / 2), Math.floor(wy / 2), Math.floor(wz / 2), 613);
   const r = hash3(wx, wy, wz, 613);
+  // Diamond: very rare deep underground pockets only (random spots)
+  if (cellR > 0.965 && r > 0.42 && wy <= 10) return BLOCK_ID.ORE_DIAMOND;
   // Gold: random deep underground pockets (and rare high cliffs)
   if (cellR > 0.90 && r > 0.32 && (wy <= 14 || (h >= 44 && wy >= 30))) return BLOCK_ID.ORE_GOLD;
   // Silver: random underground pockets at any depth below the surface
   if (cellR > 0.78 && cellR <= 0.90 && r > 0.4) return BLOCK_ID.ORE_SILVER;
+  if (cellR > 0.90 && cellR <= 0.965 && r > 0.55 && wy <= 16) return BLOCK_ID.ORE_GOLD;
   if (underground && r > 0.985) return BLOCK_ID.ORE_SILVER;
   return BLOCK_ID.STONE;
 }

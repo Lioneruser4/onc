@@ -500,6 +500,29 @@ function drawAtlas(canvas: HTMLCanvasElement): void {
     }
   }
 
+  // Diamond Ore (stone flecked with bright cyan gems)
+  {
+    fillNoisy(ctx, TILE.DIAMOND_ORE, 0x82858a, 18, 123);
+    const [ox, oy] = tileOrigin(TILE.DIAMOND_ORE);
+    const gems = [[2,3],[3,3],[3,4],[4,4],[10,2],[11,2],[11,3],[12,3],[5,8],[6,8],[6,9],[7,9],[11,10],[12,10],[12,11],[3,12],[4,12],[8,13],[9,13]];
+    for (const [x, y] of gems) {
+      const hi = (x + y) % 2 === 0 ? 20 : -10;
+      putPx(ctx, ox, oy, x, y, 56 + hi * 0.4, 189 + hi, 248);
+    }
+  }
+
+  // Very hard obsidian-like stone
+  {
+    fillNoisy(ctx, TILE.HARD_STONE, 0x2e1b52, 16, 124);
+    const [ox, oy] = tileOrigin(TILE.HARD_STONE);
+    for (let i = 0; i < 16; i++) {
+      const a = Math.floor(hash2d(i, 1, 124) * 16);
+      const b = Math.floor(hash2d(i, 2, 124) * 16);
+      putPx(ctx, ox, oy, a, i, 92, 60, 160);
+      putPx(ctx, ox, oy, i, b, 20, 10, 38);
+    }
+  }
+
   // Chest Top / Side / Front
   {
     fillNoisy(ctx, TILE.CHEST_TOP, 0xa86f2d, 14, 131);
@@ -700,13 +723,15 @@ function renderBlockIcon(atlasCanvas: HTMLCanvasElement, blockId: BlockId): stri
     return c.toDataURL();
   }
 
-  if (def.shape === 'chest') {
+  if (def.shape === 'chest' || def.shape === 'bigchest') {
+    const w = def.shape === 'bigchest' ? 42 : 36;
+    const x0 = def.shape === 'bigchest' ? 3 : 6;
     ctx.fillStyle = '#3b2410';
-    ctx.fillRect(6, 10, 36, 30);
-    ctx.fillStyle = '#b47b34';
-    ctx.fillRect(9, 13, 30, 24);
+    ctx.fillRect(x0, 10, w, 30);
+    ctx.fillStyle = def.shape === 'bigchest' ? '#a06f30' : '#b47b34';
+    ctx.fillRect(x0 + 3, 13, w - 6, 24);
     ctx.fillStyle = '#4a3118';
-    ctx.fillRect(6, 22, 36, 3);
+    ctx.fillRect(x0, 22, w, 3);
     ctx.fillStyle = '#e2e8f0';
     ctx.fillRect(20, 19, 8, 8);
     ctx.fillStyle = '#1f2937';
@@ -714,12 +739,13 @@ function renderBlockIcon(atlasCanvas: HTMLCanvasElement, blockId: BlockId): stri
     return c.toDataURL();
   }
 
-  if (def.shape === 'door') {
-    ctx.fillStyle = blockId === BLOCK_ID.LOCKED_DOOR ? '#1e293b' : '#4a3118';
+  if (def.shape === 'door' || def.shape === 'door_open') {
+    const steel = blockId === BLOCK_ID.LOCKED_DOOR || blockId === BLOCK_ID.LOCKED_DOOR_OPEN;
+    ctx.fillStyle = steel ? '#1e293b' : '#4a3118';
     ctx.fillRect(12, 4, 24, 40);
-    ctx.fillStyle = blockId === BLOCK_ID.LOCKED_DOOR ? '#475569' : '#9c6c3b';
+    ctx.fillStyle = steel ? '#475569' : '#9c6c3b';
     ctx.fillRect(15, 7, 18, 34);
-    ctx.fillStyle = blockId === BLOCK_ID.LOCKED_DOOR ? '#facc15' : '#cbd5e1';
+    ctx.fillStyle = steel ? '#facc15' : '#cbd5e1';
     ctx.fillRect(27, 22, 5, 6);
     return c.toDataURL();
   }

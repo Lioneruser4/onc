@@ -587,17 +587,42 @@ function VoxelGame() {
             });
             showToast(`🚩 ${rec.clanName} bayrağı qoyuldu`);
           }
-          // Paid blocks: chest and steel door come from the market bag
-          if (nextId === BLOCK_ID.CHEST || nextId === BLOCK_ID.LOCKED_DOOR) {
-            const itemId: ItemId = nextId === BLOCK_ID.CHEST ? 'chest' : 'locked_door';
+          // Paid blocks: chests, steel doors and hard stone come from the market bag
+          const paidItem: Partial<Record<number, ItemId>> = {
+            [BLOCK_ID.CHEST]: 'chest',
+            [BLOCK_ID.BIG_CHEST]: 'big_chest',
+            [BLOCK_ID.LOCKED_DOOR]: 'locked_door',
+            [BLOCK_ID.HARD_STONE]: 'hard_stone',
+          };
+          const paidItemId = paidItem[nextId];
+          if (paidItemId) {
             setEconomy((prev) => {
               const next: PlayerEconomy = {
                 ...prev,
-                bag: { ...prev.bag, [itemId]: Math.max(0, (prev.bag[itemId] ?? 0) - 1) },
+                bag: { ...prev.bag, [paidItemId]: Math.max(0, (prev.bag[paidItemId] ?? 0) - 1) },
               };
               saveEconomy(next);
               return next;
             });
+          }
+          // Chest broken: its items fly out and gather on the ground
+          if ((prevId === BLOCK_ID.CHEST || prevId === BLOCK_ID.BIG_CHEST) && nextId === BLOCK_ID.AIR) {
+            const key = `${wx},${wy},${wz}`;
+            const slots = chestsRef.current[key];
+            if (slots) {
+              const drops: Array<{ itemId: string; qty: number }> = [];
+              for (const s of slots) {
+                if (s && s.qty > 0) drops.push({ itemId: s.itemId, qty: s.qty });
+              }
+              if (drops.length > 0) engineRef.current?.dropPickups(wx, wy, wz, drops);
+              setChests((prev) => {
+                if (!(key in prev)) return prev;
+                const next = { ...prev };
+                delete next[key];
+                saveLocalChests(next);
+                return next;
+              });
+            }
           }
           // Clan flag removed: clear the board, local cache and server record
           if (prevId === BLOCK_ID.CLAN_FLAG && nextId === BLOCK_ID.AIR) {
@@ -658,17 +683,23 @@ function VoxelGame() {
           setActiveSignCoords({ wx, wy, wz });
         },
         onOreMined: (wx, wy, wz, ore) => {
+          // Ore items fall to the ground now; picking them up adds them to the bag
+          socketRef.current?.emit('ore:mined', { wx, wy, wz, ore });
+        },
+        onPickupItem: (itemId, qty) => {
+          const id = itemId as ItemId;
+          const meta = ITEMS[id];
+          if (!meta || qty <= 0) return;
           setEconomy((prev) => {
             const next: PlayerEconomy = {
               ...prev,
-              bag: { ...prev.bag, [ore]: (prev.bag[ore] ?? 0) + 1 },
+              bag: { ...prev.bag, [id]: (prev.bag[id] ?? 0) + qty },
             };
             saveEconomy(next);
             return next;
           });
           sfx.playCoin();
-          socketRef.current?.emit('ore:mined', { wx, wy, wz, ore });
-          showToast(`+1 ${ITEMS[ore].name} tapdın!`);
+          showToast(`+${qty} ${meta.name}`);
         },
         onMineDenied: (msg) => {
           showToast(msg);
@@ -676,7 +707,9 @@ function VoxelGame() {
         canPlaceBlock: (blockId) => {
           const bag = economyRef.current.bag;
           if (blockId === BLOCK_ID.CHEST) return (bag.chest ?? 0) > 0;
+          if (blockId === BLOCK_ID.BIG_CHEST) return (bag.big_chest ?? 0) > 0;
           if (blockId === BLOCK_ID.LOCKED_DOOR) return (bag.locked_door ?? 0) > 0;
+          if (blockId === BLOCK_ID.HARD_STONE) return (bag.hard_stone ?? 0) > 0;
           return true;
         },
       },
@@ -1239,7 +1272,12 @@ function VoxelGame() {
 
         const sharedChests: Record<string, ChestSlots> = {};
         for (const [key, value] of Object.entries(worldObjs.chests)) {
-          if (Array.isArray(value)) sharedChests[key] = value as ChestSlots;
+          if (!Array.isArray(value)) continue;
+          const [cx, cy, cz] = key.split(',').map(Number);
+          const bid = engine.getBlockIdAt(cx, cy, cz);
+          if (bid === BLOCK_ID.CHEST || bid === BLOCK_ID.BIG_CHEST) {
+            sharedChests[key] = value as ChestSlots;
+          }
         }
         setChests(sharedChests);
         saveLocalChests(sharedChests);
@@ -1967,13 +2005,24 @@ function VoxelGame() {
   };
 
   const handleBuy = (product: ShopProduct) => {
-    if (!isOwner && economyRef.current.coins < product.price) return;
+    const costGold = product.costGold ?? 0;
+    const costDiamond = product.costDiamond ?? 0;
+    const eco = economyRef.current;
+    if (!isOwner) {
+      if (product.price > 0 && eco.coins < product.price) return;
+      if (costGold > 0 && (eco.bag.gold ?? 0) < costGold) return;
+      if (costDiamond > 0 && (eco.bag.diamond ?? 0) < costDiamond) return;
+    }
     setEconomy((prev) => {
       const next: PlayerEconomy = {
         ...prev,
-        coins: isOwner ? Math.max(prev.coins, 999999) : prev.coins - product.price,
+        coins: isOwner ? Math.max(prev.coins, 999999) : Math.max(0, prev.coins - (product.price > 0 ? product.price : 0)),
         bag: { ...prev.bag },
       };
+      if (!isOwner) {
+        if (costGold > 0) next.bag.gold = Math.max(0, (next.bag.gold ?? 0) - costGold);
+        if (costDiamond > 0) next.bag.diamond = Math.max(0, (next.bag.diamond ?? 0) - costDiamond);
+      }
       if (product.kind === 'pickaxe' && product.tier) {
         next.pickaxeTier = Math.max(next.pickaxeTier, product.tier) as PlayerEconomy['pickaxeTier'];
       } else if (product.kind === 'sword' && product.tier) {
@@ -1991,9 +2040,20 @@ function VoxelGame() {
     showToast(`${product.name} alındı!`);
   };
 
+  const chestCapacityForKey = (key: string): number => {
+    const [x, y, z] = key.split(',').map(Number);
+    if (
+      Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) &&
+      engineRef.current?.getBlockIdAt(x, y, z) === BLOCK_ID.BIG_CHEST
+    ) {
+      return 40;
+    }
+    return 20;
+  };
+
   const handleDepositChest = (itemId: ItemId, qty: number) => {
     if (!activeChestKey || qty <= 0) return;
-    const currentSlots = chestsRef.current[activeChestKey] ?? createEmptyChest();
+    const currentSlots = chestsRef.current[activeChestKey] ?? createEmptyChest(chestCapacityForKey(activeChestKey));
     const { next: nextSlots, deposited } = depositIntoChest(currentSlots, itemId, qty);
     if (deposited <= 0) {
       showToast('Sandıq doludur!');
@@ -2021,7 +2081,7 @@ function VoxelGame() {
 
   const handleWithdrawChest = (slotIdx: number) => {
     if (!activeChestKey) return;
-    const currentSlots = chestsRef.current[activeChestKey] ?? createEmptyChest();
+    const currentSlots = chestsRef.current[activeChestKey] ?? createEmptyChest(chestCapacityForKey(activeChestKey));
     const stack = currentSlots[slotIdx];
     if (!stack) return;
     const nextSlots = currentSlots.map((s, i) => (i === slotIdx ? null : s));
@@ -2783,7 +2843,7 @@ function VoxelGame() {
       {activeChestKey && (
         <ChestModal
           chestKey={activeChestKey}
-          slots={chests[activeChestKey] ?? createEmptyChest()}
+          slots={chests[activeChestKey] ?? createEmptyChest(chestCapacityForKey(activeChestKey))}
           bag={economy.bag}
           onDeposit={handleDepositChest}
           onWithdraw={handleWithdrawChest}

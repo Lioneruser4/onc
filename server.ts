@@ -478,6 +478,7 @@ async function startServer() {
       if (blockId === 0) {
         signStore.delete(key);
         flagStore.delete(key);
+        chestStore.delete(key);
       }
 
       const p = players.get(socket.id);
@@ -497,7 +498,7 @@ async function startServer() {
       const wx = Math.floor(Number(payload?.wx));
       const wy = Math.floor(Number(payload?.wy));
       const wz = Math.floor(Number(payload?.wz));
-      const blockId = payload?.ore === 'gold' ? 29 : 28;
+      const blockId = payload?.ore === 'gold' ? 29 : payload?.ore === 'diamond' ? 48 : 28;
       if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
       const delayMs = (120 + Math.floor(Math.random() * 180)) * 1000; // Ores regrow every 2..5 min
       setTimeout(() => {
@@ -579,7 +580,8 @@ async function startServer() {
       const key = sanitizeText(payload?.key, 40);
       if (!key || !Array.isArray(payload?.slots)) return;
       const clean: Array<{ itemId: string; qty: number } | null> = [];
-      for (let i = 0; i < 20; i++) {
+      const slotCount = Math.min(40, (payload.slots as unknown[]).length || 20);
+      for (let i = 0; i < slotCount; i++) {
         const raw = (payload.slots as unknown[])[i] as { itemId?: unknown; qty?: unknown } | null | undefined;
         if (raw && typeof raw === 'object' && typeof raw.itemId === 'string') {
           const qty = Math.max(1, Math.min(99, Math.round(Number(raw.qty) || 1)));
@@ -588,6 +590,7 @@ async function startServer() {
           clean.push(null);
         }
       }
+      while (clean.length < 20) clean.push(null);
       const rec = { key, slots: clean };
       chestStore.set(key, rec);
       socket.broadcast.emit('chest:updated', rec);

@@ -373,15 +373,30 @@ export function buildChunkGeometry(world: VoxelWorldData, cx: number, cz: number
         }
 
         if (def.shape === 'chest') {
-          // Slightly inset wooden treasure chest + silver clasp latch on front
-          pushQuadBox(opaqueBuf, lx, y, lz, 0.06, 0.0, 0.06, 0.94, 0.86, 0.94, def.tileTop, 37, def.tileBottom, false);
-          pushQuadBox(opaqueBuf, lx, y, lz, 0.42, 0.44, 0.94, 0.58, 0.64, 0.99, 33, 33, 33, false);
+          // Wooden chest shape: inset base + separate lid + silver clasp latch (not a full cube)
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.12, 0.0, 0.12, 0.88, 0.6, 0.88, def.tileTop, 37, def.tileBottom, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.08, 0.6, 0.08, 0.92, 0.84, 0.92, def.tileTop, 37, def.tileBottom, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.42, 0.46, 0.88, 0.58, 0.66, 0.95, 33, 33, 33, false);
+          continue;
+        }
+
+        if (def.shape === 'bigchest') {
+          // Big chest: wider base, tall lid and latch, fits the block shape
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.06, 0.0, 0.06, 0.94, 0.66, 0.94, def.tileTop, 37, def.tileBottom, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.03, 0.66, 0.03, 0.97, 0.97, 0.97, def.tileTop, 37, def.tileBottom, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.42, 0.5, 0.94, 0.58, 0.74, 1.0, 33, 33, 33, false);
           continue;
         }
 
         if (def.shape === 'door') {
           // Sleek flush door panel centered on Z (matches doorway nicely)
           pushQuadBox(opaqueBuf, lx, y, lz, 0.0, 0.0, 0.4, 1.0, 1.0, 0.6, def.tileTop, def.tileSide, def.tileBottom, false);
+          continue;
+        }
+
+        if (def.shape === 'door_open') {
+          // Open door panel turned perpendicular inside the doorway
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.42, 0.0, 0.04, 0.58, 1.0, 0.96, def.tileTop, def.tileSide, def.tileBottom, false);
           continue;
         }
 
