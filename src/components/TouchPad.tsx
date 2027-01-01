@@ -234,14 +234,14 @@ export function TouchPad({
           top: `${prefs.breakPos.y}%`,
           transform: `translate(-50%, -50%) scale(${prefs.buttonScale})`,
         }}
-        onPointerDown={startDrag('breakPos')}
-        onTouchStart={(e) => {
-          if (editing) return;
+        onPointerDown={(e) => {
+          if (editing) {
+            startDrag('breakPos')(e);
+            return;
+          }
+          // Single tap = single break (no touchstart + click double fire)
           e.preventDefault();
           onBreak();
-        }}
-        onClick={() => {
-          if (!editing) onBreak();
         }}
       >
         <Pickaxe className="h-5 w-5" />
@@ -258,14 +258,14 @@ export function TouchPad({
           top: `${prefs.placePos.y}%`,
           transform: `translate(-50%, -50%) scale(${prefs.buttonScale})`,
         }}
-        onPointerDown={startDrag('placePos')}
-        onTouchStart={(e) => {
-          if (editing) return;
+        onPointerDown={(e) => {
+          if (editing) {
+            startDrag('placePos')(e);
+            return;
+          }
+          // Single tap = single block (no touchstart + click double fire)
           e.preventDefault();
           onPlace();
-        }}
-        onClick={() => {
-          if (!editing) onPlace();
         }}
       >
         <Box className="h-5 w-5" />

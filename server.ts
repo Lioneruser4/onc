@@ -13,6 +13,9 @@ const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const KEEP_ALIVE_URL = process.env.KEEP_ALIVE_URL || 'https://onc-h4wi.onrender.com/api/health';
+// Keep in sync with src/voxel/worldData.ts (48 x 48 chunks = 768 x 768 blocks)
+const WORLD_MIN = -384;
+const WORLD_MAX = 383;
 
 interface PlayerState {
   socketId: string;
@@ -131,11 +134,12 @@ async function startServer() {
 
         // Spawn RIGHT NEXT TO an active player (3–6 blocks away) so players find each other immediately!
         if (!payload?.hasBed && players.size > 0) {
-          const anchor = Array.from(players.values())[0];
+          const all = Array.from(players.values());
+          const anchor = all[Math.floor(Math.random() * all.length)];
           const angle = Math.random() * Math.PI * 2;
           const dist = 3 + Math.random() * 3;
-          spawnX = Math.max(-180, Math.min(180, Math.round(anchor.x + Math.cos(angle) * dist) + 0.5));
-          spawnZ = Math.max(-180, Math.min(180, Math.round(anchor.z + Math.sin(angle) * dist) + 0.5));
+          spawnX = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.x + Math.cos(angle) * dist) + 0.5));
+          spawnZ = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.z + Math.sin(angle) * dist) + 0.5));
         }
 
         const state: PlayerState & { armorTier: number } = {
@@ -214,9 +218,9 @@ async function startServer() {
         const p = players.get(socket.id);
         if (!p) return;
         if (!Number.isFinite(payload?.x) || !Number.isFinite(payload?.y) || !Number.isFinite(payload?.z)) return;
-        p.x = Math.max(-190, Math.min(190, payload.x));
+        p.x = Math.max(WORLD_MIN + 2, Math.min(WORLD_MAX - 2, payload.x));
         p.y = Math.max(0, Math.min(96, payload.y));
-        p.z = Math.max(-190, Math.min(190, payload.z));
+        p.z = Math.max(WORLD_MIN + 2, Math.min(WORLD_MAX - 2, payload.z));
         p.yaw = Number.isFinite(payload.yaw) ? payload.yaw : 0;
         p.pitch = Number.isFinite(payload.pitch) ? payload.pitch : 0;
         p.moving = Boolean(payload.moving);
@@ -224,6 +228,10 @@ async function startServer() {
 
         const movePayload = {
           socketId: socket.id,
+          playerId: p.playerId,
+          name: p.name,
+          clanName: p.clanName,
+          skin: p.skin,
           x: p.x,
           y: p.y,
           z: p.z,
@@ -232,14 +240,8 @@ async function startServer() {
           moving: p.moving,
           speaking: p.speaking,
         };
-        players.forEach((other, sid) => {
-          if (sid === socket.id) return;
-          const dx = other.x - p.x;
-          const dz = other.z - p.z;
-          if (dx * dx + dz * dz <= 180 * 180) {
-            io.to(sid).emit('player:moved', movePayload);
-          }
-        });
+        // Broadcast to everyone (few players, cheap) so no one is ever invisible
+        socket.broadcast.emit('player:moved', movePayload);
       },
     );
 
@@ -282,8 +284,11 @@ async function startServer() {
       });
 
       io.to(attacker.socketId).emit('player:hit_confirm', {
+        targetSocketId: victim.socketId,
         targetName: victim.name,
         targetHp: victim.hp,
+        dirX: victim.x - attacker.x,
+        dirZ: victim.z - attacker.z,
       });
 
       if (victim.hp <= 0) {
@@ -318,11 +323,14 @@ async function startServer() {
       const wy = Math.floor(Number(payload?.wy));
       const wz = Math.floor(Number(payload?.wz));
       if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
-      const delayMs = (300 + Math.floor(Math.random() * 300)) * 1000; // 5..10 min
+      const delayMs = (180 + Math.floor(Math.random() * 180)) * 1000; // Fruits regrow every 3..6 min
       setTimeout(() => {
-        const key = `${wx},${wy},${wz}`;
-        recentBlocks.set(key, 27); // BLOCK_ID.FRUIT
-        io.emit('block:changed', { wx, wy, wz, blockId: 27 });
+        const rx = wx + Math.floor((Math.random() - 0.5) * 4);
+        const rz = wz + Math.floor((Math.random() - 0.5) * 4);
+        const tx = Math.max(WORLD_MIN + 4, Math.min(WORLD_MAX - 4, rx));
+        const tz = Math.max(WORLD_MIN + 4, Math.min(WORLD_MAX - 4, rz));
+        recentBlocks.set(`${tx},${wy},${tz}`, 27); // BLOCK_ID.FRUIT
+        io.emit('block:changed', { wx: tx, wy, wz: tz, blockId: 27 });
       }, delayMs);
     });
 
@@ -332,7 +340,7 @@ async function startServer() {
       const wz = Math.floor(Number(payload?.wz));
       const blockId = Math.floor(Number(payload?.blockId));
       if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
-      if (wx < -192 || wx > 191 || wz < -192 || wz > 191 || wy < 1 || wy >= 96) return;
+      if (wx < WORLD_MIN || wx > WORLD_MAX || wz < WORLD_MIN || wz > WORLD_MAX || wy < 1 || wy >= 96) return;
       if (blockId < 0 || blockId > 34) return;
 
       const key = `${wx},${wy},${wz}`;
@@ -365,12 +373,12 @@ async function startServer() {
       const wz = Math.floor(Number(payload?.wz));
       const blockId = payload?.ore === 'gold' ? 29 : 28;
       if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
-      const delayMs = (180 + Math.floor(Math.random() * 180)) * 1000;
+      const delayMs = (120 + Math.floor(Math.random() * 180)) * 1000; // Ores regrow every 2..5 min
       setTimeout(() => {
         const rx = wx + Math.floor((Math.random() - 0.5) * 4);
         const rz = wz + Math.floor((Math.random() - 0.5) * 4);
-        const tx = Math.max(-190, Math.min(190, rx));
-        const tz = Math.max(-190, Math.min(190, rz));
+        const tx = Math.max(WORLD_MIN + 4, Math.min(WORLD_MAX - 4, rx));
+        const tz = Math.max(WORLD_MIN + 4, Math.min(WORLD_MAX - 4, rz));
         recentBlocks.set(`${tx},${wy},${tz}`, blockId);
         io.emit('block:changed', { wx: tx, wy, wz: tz, blockId });
       }, delayMs);
@@ -481,6 +489,16 @@ async function startServer() {
       }
     });
   });
+
+  // Periodic full player sync so a missed packet never leaves someone invisible
+  setInterval(() => {
+    if (players.size === 0) return;
+    const all = Array.from(players.values());
+    all.forEach((p) => {
+      const others = all.filter((o) => o.socketId !== p.socketId);
+      io.to(p.socketId).emit('player:sync', { players: others, onlineCount: players.size });
+    });
+  }, 1500);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

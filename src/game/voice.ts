@@ -50,6 +50,8 @@ export class ProximityVoiceManager {
       const ok = await this.enable();
       if (!ok) return false;
       this.muted = false;
+      // Peers created while listening have no mic track. Rebuild them so the mic is sent.
+      Array.from(this.peers.keys()).forEach((id) => this.removePeer(id));
       return true;
     }
     this.muted = !this.muted;

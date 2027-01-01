@@ -70,6 +70,26 @@ function drawFaceTexture(ctx: CanvasRenderingContext2D, skin: string, hair: stri
   ctx.fillRect(2, 6, 4, 1);
 }
 
+function fillRoundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+  ctx.fill();
+}
+
 function makeNameTagTexture(clanName: string, userName: string, speaking: boolean): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 512;
@@ -86,9 +106,7 @@ function makeNameTagTexture(clanName: string, userName: string, speaking: boolea
     ctx.font = '800 38px "DM Sans", system-ui, sans-serif';
     const w = Math.min(480, ctx.measureText(label).width + 30);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
-    ctx.beginPath();
-    ctx.roundRect((512 - w) / 2, 12, w, 50, 10);
-    ctx.fill();
+    fillRoundRect(ctx, (512 - w) / 2, 12, w, 50, 10);
 
     ctx.lineWidth = 4;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
@@ -97,21 +115,35 @@ function makeNameTagTexture(clanName: string, userName: string, speaking: boolea
     ctx.fillText(label, 256, 38);
   }
 
-  // Bottom line: Username directly underneath clan tag
-  const displayUser = speaking ? `● ${userName}` : userName;
+  // Bottom line: Username directly underneath clan tag, green dot on the right when mic is open
+  const dotRadius = 9;
+  const dotGap = 10;
   ctx.font = '700 40px "DM Sans", system-ui, sans-serif';
-  const uw = Math.min(480, ctx.measureText(displayUser).width + 34);
+  const nameWidth = ctx.measureText(userName).width;
+  const dotSpace = speaking ? dotGap + dotRadius * 2 : 0;
+  const uw = Math.min(480, nameWidth + dotSpace + 34);
   const uy = clanName ? 70 : 46;
-  ctx.fillStyle = speaking ? 'rgba(16, 185, 129, 0.35)' : 'rgba(0, 0, 0, 0.55)';
-  ctx.beginPath();
-  ctx.roundRect((512 - uw) / 2, uy, uw, 54, 10);
-  ctx.fill();
+  ctx.fillStyle = speaking ? 'rgba(16, 185, 129, 0.25)' : 'rgba(0, 0, 0, 0.55)';
+  fillRoundRect(ctx, (512 - uw) / 2, uy, uw, 54, 10);
 
+  const textX = 256 - dotSpace / 2;
+  ctx.textAlign = 'center';
   ctx.lineWidth = 4;
   ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-  ctx.strokeText(displayUser, 256, uy + 28);
-  ctx.fillStyle = speaking ? '#86efac' : '#ffffff';
-  ctx.fillText(displayUser, 256, uy + 28);
+  ctx.strokeText(userName, textX, uy + 28);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(userName, textX, uy + 28);
+
+  if (speaking) {
+    const cx = textX + nameWidth / 2 + dotGap + dotRadius;
+    ctx.beginPath();
+    ctx.arc(cx, uy + 28, dotRadius, 0, Math.PI * 2);
+    ctx.fillStyle = '#22c55e';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)';
+    ctx.stroke();
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;

@@ -92,7 +92,10 @@ interface RemotePlayerEntry {
   playerId: string;
   name: string;
   clanName: string;
+  skinKey: string;
   targetPos: THREE.Vector3;
+  velocity: THREE.Vector3;
+  lastMoveAt: number;
   targetYaw: number;
   targetPitch: number;
   moving: boolean;
@@ -109,6 +112,7 @@ interface RaycastHit {
   blockId: number;
 }
 
+const RENDER_DISTANCE = 15;
 const MAX_POINT_LIGHTS = 8;
 const PLAYER_RADIUS = 0.3;
 const PLAYER_HEIGHT = 1.72;
@@ -119,8 +123,7 @@ const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
 const REACH_DISTANCE = 7.5;
 const CHUNK_CULL_PAD = 14;
-const MAX_VISIBLE_AVATARS = 24;
-const AVATAR_RENDER_DIST_SQ = 56 * 56;
+const MAX_VISIBLE_AVATARS = 64;
 
 function detectSoftwareWebGL(renderer: THREE.WebGLRenderer): boolean {
   try {
@@ -153,6 +156,7 @@ export class VoxelEngine {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly skyDisc: THREE.Mesh;
   private readonly cloudGroup = new THREE.Group();
+  private readonly maxPointLights = isTouchDevice() ? 4 : 8;
   private readonly lightPool: THREE.PointLight[] = [];
 
   private readonly chunkEntries = new Map<string, ChunkRenderEntry>();
@@ -172,6 +176,7 @@ export class VoxelEngine {
 
   // Remote multiplayer Minecraft avatars
   private readonly remotePlayers = new Map<string, RemotePlayerEntry>();
+  private readonly remotePredict = new THREE.Vector3();
   private readonly signSprites = new Map<string, THREE.Sprite>();
   private readonly flagSprites = new Map<string, THREE.Sprite>();
   private readonly mineHits = new Map<string, number>();
@@ -205,7 +210,7 @@ export class VoxelEngine {
 
   // Controls
   private selectedBlock: BlockId = BLOCK_ID.OAK_PLANKS;
-  private renderDistance = isTouchDevice() ? 4 : 5;
+  private renderDistance = RENDER_DISTANCE;
   private lookSensitivity = 1.0;
   private timeOfDay: TimeOfDay = 'day';
   private pointerLocked = false;
@@ -225,6 +230,7 @@ export class VoxelEngine {
   private statsTimer = 0;
   private lightUpdateTimer = 0;
   private moveBroadcastTimer = 0;
+  private chunkStreamTimer = 0;
   private visibleChunkCount = 0;
   private totalBuiltChunks = 0;
   private resizeObserver: ResizeObserver;
@@ -249,6 +255,7 @@ export class VoxelEngine {
     const h = Math.max(1, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(72, w / h, 0.1, 180);
     this.camera.rotation.order = 'YXZ';
+    this.setRenderDistance(RENDER_DISTANCE);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
@@ -256,7 +263,8 @@ export class VoxelEngine {
       stencil: false,
     });
     this.isSoftwareGl = detectSoftwareWebGL(this.renderer);
-    const maxDpr = isTouchDevice() ? 1.25 : 1.5;
+    // Max FPS: render at native 1x on phones so big builds never lag
+    const maxDpr = isTouchDevice() ? 1 : 1.25;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -312,7 +320,7 @@ export class VoxelEngine {
     this.buildClouds();
 
     // Pooled dynamic point lights for player-placed torches, lanterns, glowstone, lamps
-    for (let i = 0; i < MAX_POINT_LIGHTS; i++) {
+    for (let i = 0; i < this.maxPointLights; i++) {
       const pl = new THREE.PointLight(0xffb85c, 0, 16, 1.6);
       pl.visible = false;
       this.scene.add(pl);
@@ -362,8 +370,8 @@ export class VoxelEngine {
       this.particlePool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0 });
     }
 
-    this.queueInitialChunks();
-    this.flushDirtyQueue(4);
+    this.refreshNearbyChunkQueue();
+    this.flushDirtyQueue(6);
     this.applyTimeOfDay(this.timeOfDay);
     this.updateCameraTransform();
 
@@ -394,19 +402,72 @@ export class VoxelEngine {
     this.scene.add(this.cloudGroup);
   }
 
-  private queueInitialChunks(): void {
-    const entries: Array<{ key: string; distSq: number }> = [];
+  // Streaming: only build chunks around the player, never the whole giant map.
+  // This keeps server/phone work tiny even on a 768 x 768 world.
+  private refreshNearbyChunkQueue(): void {
     const pcx = Math.floor(this.pos.x / CHUNK_SIZE);
     const pcz = Math.floor(this.pos.z / CHUNK_SIZE);
-    for (let cz = MIN_CHUNK; cz <= MAX_CHUNK; cz++) {
-      for (let cx = MIN_CHUNK; cx <= MAX_CHUNK; cx++) {
+    const radius = this.renderDistance + 1;
+    const radiusSq = radius * radius;
+    const dropRadiusSq = (radius + 1) * (radius + 1);
+
+    // Drop queued chunks that are now too far away
+    if (this.dirtyQueue.length > 0) {
+      const keep: string[] = [];
+      for (let i = 0; i < this.dirtyQueue.length; i++) {
+        const k = this.dirtyQueue[i];
+        const parts = k.split('_');
+        const dx = Number(parts[0]) - pcx;
+        const dz = Number(parts[1]) - pcz;
+        if (dx * dx + dz * dz <= dropRadiusSq) keep.push(k);
+        else this.dirtySet.delete(k);
+      }
+      this.dirtyQueue.length = 0;
+      for (let i = 0; i < keep.length; i++) this.dirtyQueue.push(keep[i]);
+    }
+
+    // Queue all chunks inside the visible circle (nearest first)
+    const entries: Array<{ key: string; distSq: number }> = [];
+    for (let cz = pcz - radius; cz <= pcz + radius; cz++) {
+      if (cz < MIN_CHUNK || cz > MAX_CHUNK) continue;
+      for (let cx = pcx - radius; cx <= pcx + radius; cx++) {
+        if (cx < MIN_CHUNK || cx > MAX_CHUNK) continue;
         const dx = cx - pcx;
         const dz = cz - pcz;
-        entries.push({ key: chunkKey(cx, cz), distSq: dx * dx + dz * dz });
+        const distSq = dx * dx + dz * dz;
+        if (distSq > radiusSq) continue;
+        const key = chunkKey(cx, cz);
+        if (this.chunkEntries.has(key)) continue;
+        entries.push({ key, distSq });
       }
     }
+    if (entries.length === 0) return;
     entries.sort((a, b) => a.distSq - b.distSq);
-    for (let i = 0; i < entries.length; i++) this.enqueueDirty(entries[i].key);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      this.dirtyQueue.unshift(entries[i].key);
+      this.dirtySet.add(entries[i].key);
+    }
+
+    // Free meshes of chunks far outside the view range
+    const unloadRadius = radius + 2;
+    const unloadRadiusSq = unloadRadius * unloadRadius;
+    const toRemove: string[] = [];
+    this.chunkEntries.forEach((entry, k) => {
+      const dx = entry.cx - pcx;
+      const dz = entry.cz - pcz;
+      if (dx * dx + dz * dz > unloadRadiusSq) toRemove.push(k);
+    });
+    for (let i = 0; i < toRemove.length; i++) {
+      const k = toRemove[i];
+      const entry = this.chunkEntries.get(k);
+      if (!entry) continue;
+      this.scene.remove(entry.group);
+      entry.opaqueMesh?.geometry.dispose();
+      entry.transparentMesh?.geometry.dispose();
+      entry.emissiveMesh?.geometry.dispose();
+      this.chunkEntries.delete(k);
+      this.totalBuiltChunks = Math.max(0, this.totalBuiltChunks - 1);
+    }
   }
 
   private enqueueDirty(key: string): void {
@@ -508,7 +569,6 @@ export class VoxelEngine {
     const maxDistSq = maxDist * maxDist;
     const px = this.pos.x;
     const pz = this.pos.z;
-    const pitchFactor = Math.abs(this.camForward.y);
 
     let visible = 0;
     this.chunkEntries.forEach((entry) => {
@@ -521,7 +581,8 @@ export class VoxelEngine {
         return;
       }
 
-      if (!this.thirdPerson && pitchFactor < 0.85 && distSq > 18 * 18) {
+      // Only render what is in front of the camera: nothing behind the player
+      if (distSq > 14 * 14) {
         const dot = dx * nfx + dz * nfz;
         if (dot < -CHUNK_CULL_PAD) {
           entry.group.visible = false;
@@ -563,11 +624,11 @@ export class VoxelEngine {
       }
     }
 
-    if (this.nearbyLights.length > MAX_POINT_LIGHTS) {
+    if (this.nearbyLights.length > this.maxPointLights) {
       this.nearbyLights.sort((a, b) => a.distSq - b.distSq);
     }
 
-    for (let i = 0; i < MAX_POINT_LIGHTS; i++) {
+    for (let i = 0; i < this.maxPointLights; i++) {
       const pl = this.lightPool[i];
       if (i < this.nearbyLights.length) {
         const src = this.nearbyLights[i].src;
@@ -1054,11 +1115,11 @@ export class VoxelEngine {
 
   public applyKnockback(dirX: number, dirZ: number): void {
     const len = Math.hypot(dirX, dirZ) || 1;
-    const nx = this.pos.x + (dirX / len) * 0.8;
-    const nz = this.pos.z + (dirZ / len) * 0.8;
+    const nx = this.pos.x + (dirX / len) * 1.1;
+    const nz = this.pos.z + (dirZ / len) * 1.1;
     if (!this.boxCollides(nx, this.pos.y, this.pos.z)) this.pos.x = Math.max(WORLD_MIN_X + 1, Math.min(WORLD_MAX_X, nx));
     if (!this.boxCollides(this.pos.x, this.pos.y, nz)) this.pos.z = Math.max(WORLD_MIN_Z + 1, Math.min(WORLD_MAX_Z, nz));
-    this.vel.y = Math.max(this.vel.y, 4.2);
+    this.vel.y = Math.max(this.vel.y, 5.2);
     this.grounded = false;
   }
 
@@ -1112,9 +1173,19 @@ export class VoxelEngine {
   }
 
   // Remote multiplayer avatar management
+  public hasRemotePlayer(socketId: string): boolean {
+    return this.remotePlayers.has(socketId);
+  }
+
+  public getRemotePlayerIds(): string[] {
+    return Array.from(this.remotePlayers.keys());
+  }
+
   public upsertRemotePlayer(p: RemotePlayerPayload): void {
+    if (!p || !p.socketId) return;
+    const skinKey = p.skin || '';
+    const colors = skinKey ? parseAvatarColors(skinKey, p.playerId) : undefined;
     let entry = this.remotePlayers.get(p.socketId);
-    const colors = p.skin ? parseAvatarColors(p.skin, p.playerId) : undefined;
     if (!entry) {
       const avatar = new MinecraftAvatar(p.playerId, p.name, p.clanName, colors);
       avatar.root.position.set(p.x, p.y, p.z);
@@ -1124,7 +1195,10 @@ export class VoxelEngine {
         playerId: p.playerId,
         name: p.name,
         clanName: p.clanName,
+        skinKey,
         targetPos: new THREE.Vector3(p.x, p.y, p.z),
+        velocity: new THREE.Vector3(),
+        lastMoveAt: performance.now(),
         targetYaw: p.yaw,
         targetPitch: p.pitch,
         moving: p.moving,
@@ -1132,26 +1206,47 @@ export class VoxelEngine {
       };
       this.remotePlayers.set(p.socketId, entry);
     } else {
-      entry.name = p.name;
-      entry.clanName = p.clanName;
+      if (entry.name !== p.name || entry.clanName !== p.clanName) {
+        entry.name = p.name;
+        entry.clanName = p.clanName;
+        entry.avatar.updateNameTag(p.clanName, p.name, p.speaking);
+      }
       entry.targetPos.set(p.x, p.y, p.z);
+      entry.velocity.set(0, 0, 0);
+      entry.lastMoveAt = performance.now();
       entry.targetYaw = p.yaw;
       entry.targetPitch = p.pitch;
       entry.moving = p.moving;
       entry.speaking = p.speaking;
-      entry.avatar.updateNameTag(p.clanName, p.name, p.speaking);
-      if (colors) entry.avatar.applyColors(colors);
+      if (skinKey !== entry.skinKey) {
+        entry.skinKey = skinKey;
+        if (colors) entry.avatar.applyColors(colors);
+      }
     }
   }
 
   public moveRemotePlayer(socketId: string, x: number, y: number, z: number, yaw: number, pitch: number, moving: boolean, speaking?: boolean): void {
     const entry = this.remotePlayers.get(socketId);
     if (!entry) return;
+    const now = performance.now();
+    const dtMove = (now - entry.lastMoveAt) / 1000;
+    if (dtMove > 0.008 && dtMove < 0.6) {
+      const vx = (x - entry.targetPos.x) / dtMove;
+      const vy = (y - entry.targetPos.y) / dtMove;
+      const vz = (z - entry.targetPos.z) / dtMove;
+      // Ignore teleport-sized jumps
+      if (Math.abs(vx) < 16 && Math.abs(vz) < 16 && Math.abs(vy) < 20) {
+        entry.velocity.set(vx, vy, vz);
+      } else {
+        entry.velocity.set(0, 0, 0);
+      }
+    }
+    entry.lastMoveAt = now;
     entry.targetPos.set(x, y, z);
     entry.targetYaw = yaw;
     entry.targetPitch = pitch;
     entry.moving = moving;
-    if (typeof speaking === 'boolean') {
+    if (typeof speaking === 'boolean' && entry.speaking !== speaking) {
       entry.speaking = speaking;
       entry.avatar.updateNameTag(entry.clanName, entry.name, speaking);
     }
@@ -1159,6 +1254,19 @@ export class VoxelEngine {
 
   public swingRemotePlayer(socketId: string): void {
     this.remotePlayers.get(socketId)?.avatar.triggerSwing();
+  }
+
+  // Instant knockback feedback on the attacker's screen, before the victim's next packet arrives.
+  public knockbackRemotePlayer(socketId: string, dirX: number, dirZ: number): void {
+    const entry = this.remotePlayers.get(socketId);
+    if (!entry) return;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const kx = (dirX / len) * 1.1;
+    const kz = (dirZ / len) * 1.1;
+    entry.targetPos.x += kx;
+    entry.targetPos.z += kz;
+    entry.avatar.root.position.x += kx;
+    entry.avatar.root.position.z += kz;
   }
 
   public removeRemotePlayer(socketId: string): void {
@@ -1295,7 +1403,7 @@ export class VoxelEngine {
   }
 
   public setRenderDistance(chunks: number): void {
-    this.renderDistance = Math.max(3, Math.min(10, Math.round(chunks)));
+    this.renderDistance = Math.max(3, Math.min(RENDER_DISTANCE, Math.round(chunks)));
     const farDist = this.renderDistance * CHUNK_SIZE + 24;
     this.camera.far = farDist + 40;
     this.camera.updateProjectionMatrix();
@@ -1543,9 +1651,16 @@ export class VoxelEngine {
     this.lastTime = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
+    // Stream chunks around the player (only what is near/in front)
+    this.chunkStreamTimer += dt;
+    if (this.chunkStreamTimer >= 0.25) {
+      this.chunkStreamTimer = 0;
+      this.refreshNearbyChunkQueue();
+    }
     if (this.dirtyQueue.length > 0) {
-      // Stagger max 2 chunk rebuilds/frame so mobile FPS stays silky smooth!
-      this.flushDirtyQueue(this.isSoftwareGl ? 1 : 2);
+      // Stagger chunk rebuilds so mobile FPS stays silky smooth!
+      const budget = this.isSoftwareGl || this.currentFps < 30 ? 1 : 2;
+      this.flushDirtyQueue(budget);
     }
 
     // Gentle cloud drift
@@ -1556,15 +1671,18 @@ export class VoxelEngine {
     this.updateParticles(dt);
 
     // Smooth remote player avatar interpolation & 1000-player distance cap (nearest 24 within 56 blocks)
-    const lerpK = Math.min(1, dt * 11);
+    const lerpK = 1 - Math.exp(-dt * 22);
+    const nowMs = performance.now();
     const px = this.pos.x;
     const pz = this.pos.z;
+    const avatarRenderDist = Math.max(64, (this.renderDistance + 2) * CHUNK_SIZE);
+    const avatarRenderDistSq = avatarRenderDist * avatarRenderDist;
     const candidates: Array<{ rp: RemotePlayerEntry; d2: number }> = [];
     this.remotePlayers.forEach((rp) => {
       const dx = rp.targetPos.x - px;
       const dz = rp.targetPos.z - pz;
       const d2 = dx * dx + dz * dz;
-      if (d2 <= AVATAR_RENDER_DIST_SQ) {
+      if (d2 <= avatarRenderDistSq) {
         candidates.push({ rp, d2 });
       } else {
         rp.avatar.root.visible = false;
@@ -1580,14 +1698,21 @@ export class VoxelEngine {
         continue;
       }
       rp.avatar.root.visible = true;
-      rp.avatar.root.position.lerp(rp.targetPos, lerpK);
+      // Extrapolate slightly ahead so remote players never look delayed
+      const age = Math.min(0.16, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
+      this.remotePredict.set(
+        rp.targetPos.x + rp.velocity.x * age,
+        rp.targetPos.y + rp.velocity.y * age,
+        rp.targetPos.z + rp.velocity.z * age,
+      );
+      rp.avatar.root.position.lerp(this.remotePredict, lerpK);
       rp.avatar.root.rotation.y = rp.targetYaw + Math.PI;
       rp.avatar.animate(dt, rp.moving, rp.targetPitch);
     }
 
-    // Broadcast local movement at ~15 Hz
+    // Broadcast local movement at ~30 Hz for low latency
     this.moveBroadcastTimer += dt;
-    if (this.moveBroadcastTimer >= 0.066) {
+    if (this.moveBroadcastTimer >= 0.033) {
       this.moveBroadcastTimer = 0;
       this.callbacks.onPlayerMove?.(this.pos.x, this.pos.y, this.pos.z, this.yaw, this.pitch, this.movingNow);
     }

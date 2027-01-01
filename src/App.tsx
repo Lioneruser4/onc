@@ -50,6 +50,7 @@ import {
   type RaidAlertRecord,
 } from './firebase/worldStore';
 import {
+  ensureFullscreen,
   getPlayerIdentity,
   initTelegramFullscreen,
   isTouchDevice,
@@ -186,7 +187,6 @@ function VoxelGame() {
   const [hotbar, setHotbar] = useState<BlockId[]>(DEFAULT_HOTBAR);
   const [activeSlot, setActiveSlot] = useState(0);
   const [stats, setStats] = useState<EngineStats>(INITIAL_STATS);
-  const [renderDistance, setRenderDistance] = useState(() => (isTouchDevice() ? 4 : 5));
   const [onlineCount, setOnlineCount] = useState(1);
 
   const [economy, setEconomy] = useState<PlayerEconomy>(() => loadEconomy());
@@ -253,13 +253,34 @@ function VoxelGame() {
     return () => window.clearTimeout(timer);
   }, [toast, toastTick]);
 
-  // Telegram auto-fullscreen + landscape orientation + safe-area insets
+  // Auto fullscreen everywhere: Telegram Mini App + normal browsers (retry on first touch/click)
   useEffect(() => {
     initTelegramFullscreen();
+    let gestureDone = false;
+    const onGesture = () => {
+      if (gestureDone) return;
+      gestureDone = true;
+      initTelegramFullscreen();
+      ensureFullscreen();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        initTelegramFullscreen();
+        syncTelegramSafeArea();
+      }
+    };
     const onResize = () => syncTelegramSafeArea();
+    window.addEventListener('pointerdown', onGesture, { once: true, passive: true });
+    window.addEventListener('touchstart', onGesture, { once: true, passive: true });
+    window.addEventListener('keydown', onGesture, { once: true });
+    document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('touchstart', onGesture);
+      window.removeEventListener('keydown', onGesture);
+      document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
     };
@@ -315,10 +336,11 @@ function VoxelGame() {
       if (engine) saveLocalDeltas(engine.exportChunkDeltas());
       for (const k of dirtyChunkKeys) dirtyQueueRef.current.add(k);
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      // Save to the cloud almost instantly (80 ms debounce)
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
         void flushSave();
-      }, 400);
+      }, 80);
     },
     [flushSave],
   );
@@ -609,11 +631,34 @@ function VoxelGame() {
 
     socket.on(
       'player:moved',
-      (m: { socketId: string; x: number; y: number; z: number; yaw: number; pitch: number; moving: boolean; speaking?: boolean }) => {
+      (m: RemotePlayerPayload & { speaking?: boolean }) => {
+        // If the join packet was missed, create the avatar from the move packet itself
+        if (!engine.hasRemotePlayer(m.socketId) && m.playerId) {
+          engine.upsertRemotePlayer(m);
+        }
         engine.moveRemotePlayer(m.socketId, m.x, m.y, m.z, m.yaw, m.pitch, m.moving, m.speaking);
         remotePosRef.current.set(m.socketId, { socketId: m.socketId, x: m.x, y: m.y + 1.5, z: m.z });
       },
     );
+
+    // Periodic full sync from the server self-heals any missing avatar
+    socket.on('player:sync', (data: { players?: RemotePlayerPayload[]; onlineCount?: number }) => {
+      const list = data.players || [];
+      const seen = new Set<string>();
+      for (const p of list) {
+        if (!p?.socketId) continue;
+        seen.add(p.socketId);
+        engine.upsertRemotePlayer(p);
+        remotePosRef.current.set(p.socketId, { socketId: p.socketId, x: p.x, y: p.y + 1.5, z: p.z });
+      }
+      for (const id of engine.getRemotePlayerIds()) {
+        if (!seen.has(id)) {
+          engine.removeRemotePlayer(id);
+          remotePosRef.current.delete(id);
+        }
+      }
+      setOnlineCount(data.onlineCount ?? list.length + 1);
+    });
 
     socket.on('player:swung', (data: { socketId: string }) => {
       engine.swingRemotePlayer(data.socketId);
@@ -684,6 +729,7 @@ function VoxelGame() {
         if (hurtTimerRef.current !== null) window.clearTimeout(hurtTimerRef.current);
         hurtTimerRef.current = window.setTimeout(() => setHurtFlash(false), 260);
         engine.applyKnockback(d.dirX, d.dirZ);
+        sfx.playHit();
 
         if (nextHp <= 0) {
           hpRef.current = 100;
@@ -703,13 +749,19 @@ function VoxelGame() {
       },
     );
 
-    socket.on('player:hit_confirm', (d: { targetName: string; targetHp: number }) => {
-      showToast(`${d.targetName}: ${d.targetHp}/100 HP`);
-    });
+    socket.on(
+      'player:hit_confirm',
+      (d: { targetName: string; targetHp: number; targetSocketId?: string; dirX?: number; dirZ?: number }) => {
+        showToast(`${d.targetName}: ${d.targetHp}/100 HP`);
+        if (d.targetSocketId && typeof d.dirX === 'number' && typeof d.dirZ === 'number') {
+          engine.knockbackRemotePlayer(d.targetSocketId, d.dirX, d.dirZ);
+        }
+      },
+    );
 
     // Proximity voice spatial attenuation + house wall occlusion loop (6 Hz)
+    // Runs even with the mic off so everyone can hear nearby speakers.
     const audioTimer = window.setInterval(() => {
-      if (!voice.isEnabled()) return;
       const myPos = engine.getPlayerPosition();
       const speakers = Array.from(remotePosRef.current.values());
       voice.updateSpatialAudio(
@@ -824,7 +876,15 @@ function VoxelGame() {
       }
     })();
 
+    const flushOnExit = () => {
+      void flushSave();
+    };
+    window.addEventListener('pagehide', flushOnExit);
+    document.addEventListener('visibilitychange', flushOnExit);
+
     return () => {
+      window.removeEventListener('pagehide', flushOnExit);
+      document.removeEventListener('visibilitychange', flushOnExit);
       window.clearInterval(audioTimer);
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (bedTimerRef.current !== null) window.clearInterval(bedTimerRef.current);
@@ -2018,27 +2078,6 @@ function VoxelGame() {
                 step={0.05}
                 value={hudPrefs.opacity}
                 onChange={(e) => updatePrefs({ opacity: Number(e.target.value) })}
-                className="mc-range w-full"
-              />
-            </div>
-
-            {/* Render distance */}
-            <div className="space-y-1">
-              <div className="flex justify-between text-xs">
-                <span className="text-white/75">{t.renderDistance}</span>
-                <span className="font-mono-hud text-yellow-300">{renderDistance}</span>
-              </div>
-              <input
-                type="range"
-                min={3}
-                max={10}
-                step={1}
-                value={renderDistance}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setRenderDistance(v);
-                  engineRef.current?.setRenderDistance(v);
-                }}
                 className="mc-range w-full"
               />
             </div>

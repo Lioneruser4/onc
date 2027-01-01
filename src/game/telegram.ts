@@ -96,6 +96,8 @@ export function tryLockLandscape(): void {
   }
 }
 
+let fullscreenListenersBound = false;
+
 export function initTelegramFullscreen(): void {
   const tg = window.Telegram?.WebApp;
   if (tg) {
@@ -104,13 +106,39 @@ export function initTelegramFullscreen(): void {
       tg.expand?.();
       tg.disableVerticalSwipes?.();
       tg.requestFullscreen?.();
-      tg.onEvent?.('safeAreaChanged', syncTelegramSafeArea);
-      tg.onEvent?.('contentSafeAreaChanged', syncTelegramSafeArea);
-      tg.onEvent?.('fullscreenChanged', syncTelegramSafeArea);
-      tg.onEvent?.('viewportChanged', syncTelegramSafeArea);
+      if (!fullscreenListenersBound) {
+        fullscreenListenersBound = true;
+        tg.onEvent?.('safeAreaChanged', syncTelegramSafeArea);
+        tg.onEvent?.('contentSafeAreaChanged', syncTelegramSafeArea);
+        tg.onEvent?.('fullscreenChanged', syncTelegramSafeArea);
+        tg.onEvent?.('viewportChanged', syncTelegramSafeArea);
+      }
     } catch {
       // Fallback cleanly in older Telegram clients
     }
+  }
+  // Also go fullscreen when opened from any normal browser / Telegram web
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    }
+  } catch {
+    // Fullscreen needs a user gesture on some browsers; retried on first tap
+  }
+  syncTelegramSafeArea();
+  tryLockLandscape();
+}
+
+export function ensureFullscreen(): void {
+  const tg = window.Telegram?.WebApp;
+  try {
+    tg?.expand?.();
+    tg?.requestFullscreen?.();
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    }
+  } catch {
+    // Ignore restricted frames
   }
   syncTelegramSafeArea();
   tryLockLandscape();

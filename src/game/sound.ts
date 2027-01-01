@@ -33,44 +33,38 @@ class SoundManager {
     this.muted = m;
   }
 
-  public playBreak(kind: 'stone' | 'wood' | 'dirt' | 'glass' = 'wood'): void {
+  // One single soft Minecraft-style "pop/crack" for every broken block, very low volume.
+  public playBreak(_kind: 'stone' | 'wood' | 'dirt' | 'glass' = 'wood'): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.noiseBuffer) return;
     const now = ctx.currentTime;
-    const pitch = 0.88 + Math.random() * 0.24;
 
+    // Short low-passed noise crack (Minecraft "block break" feel)
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1500, now);
+    filter.frequency.exponentialRampToValueAtTime(420, now + 0.12);
+    filter.Q.value = 0.7;
     const gain = ctx.createGain();
-
-    if (kind === 'stone') {
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(1400 * pitch, now);
-      filter.Q.value = 1.6;
-      gain.gain.setValueAtTime(0.18, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-    } else if (kind === 'glass') {
-      filter.type = 'highpass';
-      filter.frequency.setValueAtTime(2800 * pitch, now);
-      gain.gain.setValueAtTime(0.2, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    } else if (kind === 'dirt') {
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(700 * pitch, now);
-      gain.gain.setValueAtTime(0.17, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    } else {
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(520 * pitch, now);
-      filter.Q.value = 1.2;
-      gain.gain.setValueAtTime(0.18, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
-    }
-
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.13);
     src.connect(filter).connect(gain).connect(ctx.destination);
     src.start(now);
-    src.stop(now + 0.15);
+    src.stop(now + 0.14);
+
+    // Soft low thump underneath (gives the blocky "thud")
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(170, now);
+    osc.frequency.exponentialRampToValueAtTime(80, now + 0.09);
+    og.gain.setValueAtTime(0.05, now);
+    og.gain.exponentialRampToValueAtTime(0.0008, now + 0.1);
+    osc.connect(og).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.11);
   }
 
   public playPlace(): void {
@@ -83,7 +77,7 @@ class SoundManager {
     const base = 190 + Math.random() * 45;
     osc.frequency.setValueAtTime(base, now);
     osc.frequency.exponentialRampToValueAtTime(base * 0.55, now + 0.075);
-    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.setValueAtTime(0.08, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);
@@ -116,7 +110,7 @@ class SoundManager {
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(160, now);
     osc.frequency.exponentialRampToValueAtTime(58, now + 0.11);
-    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.setValueAtTime(0.07, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);

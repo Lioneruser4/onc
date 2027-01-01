@@ -3,7 +3,7 @@ import { decodeChunkDeltas, parseChunkKey, type ChunkDeltaMap } from '../firebas
 
 export const CHUNK_SIZE = 16;
 export const CHUNK_HEIGHT = 96; // Bigger underground + tall dramatic Minecraft mountains!
-export const CHUNK_HALF_GRID = 12; // 24 x 24 chunks = HUGE 384 x 384 world!
+export const CHUNK_HALF_GRID = 24; // 48 x 48 chunks = HUGE 768 x 768 world! (only nearby chunks are built)
 export const MIN_CHUNK = -CHUNK_HALF_GRID;
 export const MAX_CHUNK = CHUNK_HALF_GRID - 1;
 export const WORLD_MIN_X = MIN_CHUNK * CHUNK_SIZE;
@@ -106,18 +106,21 @@ function getTreeHeightAt(wx: number, wz: number): number {
   return 4 + Math.floor(hash2(wx, wz, 887) * 3);
 }
 
-// Deterministic silver/gold ore placement inside stone cliffs & underground
+// Deterministic random silver/gold ore veins underground & inside cliffs
 function pickStoneOrOre(wx: number, wy: number, wz: number, h: number): number {
   if (wy <= 1) return BLOCK_ID.STONE;
+  const underground = wy <= h - 5;
   const exposedMountain = h >= 34 && wy >= 20;
-  const deep = wy <= 20;
-  if (!exposedMountain && !deep) return BLOCK_ID.STONE;
+  if (!underground && !exposedMountain) return BLOCK_ID.STONE;
 
+  // Vein clusters: same hash for a 2x2x2 cell so ores appear in small random pockets
+  const cellR = hash3(Math.floor(wx / 2), Math.floor(wy / 2), Math.floor(wz / 2), 613);
   const r = hash3(wx, wy, wz, 613);
-  // Gold is rarer and deeper/higher on tall rocky cliffs
-  if (r > 0.968 && (wy <= 14 || h >= 44)) return BLOCK_ID.ORE_GOLD;
-  // Silver is more common inside cliffs & underground
-  if (r > 0.92 && r <= 0.968) return BLOCK_ID.ORE_SILVER;
+  // Gold: random deep underground pockets (and rare high cliffs)
+  if (cellR > 0.90 && r > 0.32 && (wy <= 14 || (h >= 44 && wy >= 30))) return BLOCK_ID.ORE_GOLD;
+  // Silver: random underground pockets at any depth below the surface
+  if (cellR > 0.78 && cellR <= 0.90 && r > 0.4) return BLOCK_ID.ORE_SILVER;
+  if (underground && r > 0.985) return BLOCK_ID.ORE_SILVER;
   return BLOCK_ID.STONE;
 }
 
@@ -210,7 +213,8 @@ export class VoxelWorldData {
 
                 if (ly === -2 && (Math.abs(ox) >= 1 || Math.abs(oz) >= 1) && y - 1 >= 1) {
                   const fruitRoll = hash2(twx + ox * 3, twz + oz * 5, y + 99);
-                  if (fruitRoll > 0.62) {
+                  // Apples are rare: only a few trees carry fruit
+                  if (fruitRoll > 0.94) {
                     const belowIdx = localIndex(lx, y - 1, lz);
                     if (arr[belowIdx] === BLOCK_ID.AIR) arr[belowIdx] = BLOCK_ID.FRUIT;
                   }
