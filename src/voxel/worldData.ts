@@ -3,7 +3,7 @@ import { decodeChunkDeltas, parseChunkKey, type ChunkDeltaMap } from '../firebas
 
 export const CHUNK_SIZE = 16;
 export const CHUNK_HEIGHT = 96; // Bigger underground + tall dramatic Minecraft mountains!
-export const CHUNK_HALF_GRID = 24; // 48 x 48 chunks = HUGE 768 x 768 world! (only nearby chunks are built)
+export const CHUNK_HALF_GRID = 96; // 192 x 192 chunks = HUGE 3072 x 3072 world! (only nearby chunks are built)
 export const MIN_CHUNK = -CHUNK_HALF_GRID;
 export const MAX_CHUNK = CHUNK_HALF_GRID - 1;
 export const WORLD_MIN_X = MIN_CHUNK * CHUNK_SIZE;

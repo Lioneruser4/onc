@@ -13,9 +13,9 @@ const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const KEEP_ALIVE_URL = process.env.KEEP_ALIVE_URL || 'https://onc-h4wi.onrender.com/api/health';
-// Keep in sync with src/voxel/worldData.ts (48 x 48 chunks = 768 x 768 blocks)
-const WORLD_MIN = -384;
-const WORLD_MAX = 383;
+// Keep in sync with src/voxel/worldData.ts (192 x 192 chunks = 3072 x 3072 blocks)
+const WORLD_MIN = -1536;
+const WORLD_MAX = 1535;
 
 interface PlayerState {
   socketId: string;

@@ -114,6 +114,26 @@ interface RaycastHit {
 
 const RENDER_DISTANCE = 15;
 const MAX_POINT_LIGHTS = 8;
+
+// Realistic sky palette (bright sunny day, warm sunset, deep starry night)
+const SKY_DAY_TOP = new THREE.Color(0x2b7fe3);
+const SKY_DAY_HORIZON = new THREE.Color(0xb9e2ff);
+const SKY_DUSK_TOP = new THREE.Color(0x2a3568);
+const SKY_DUSK_HORIZON = new THREE.Color(0xff8c4d);
+const SKY_NIGHT_TOP = new THREE.Color(0x02040f);
+const SKY_NIGHT_HORIZON = new THREE.Color(0x0b1636);
+const WHITE_COLOR = new THREE.Color(0xffffff);
+const DUSK_SUN_COLOR = new THREE.Color(0xff9b4a);
+const DAY_HEMI = new THREE.Color(0xe4f3ff);
+const NIGHT_HEMI = new THREE.Color(0x5e76b8);
+const DAY_GROUND = new THREE.Color(0x6f8a4c);
+const NIGHT_GROUND = new THREE.Color(0x1c2438);
+const DAY_SUN_LIGHT = new THREE.Color(0xfff2d2);
+const NIGHT_SUN_LIGHT = new THREE.Color(0x9cb4ff);
+const DUSK_SUN_LIGHT = new THREE.Color(0xffb066);
+const DAY_CLOUD = new THREE.Color(0xffffff);
+const NIGHT_CLOUD = new THREE.Color(0x4a5a82);
+const DUSK_CLOUD = new THREE.Color(0xffc49a);
 const PLAYER_RADIUS = 0.3;
 const PLAYER_HEIGHT = 1.72;
 const EYE_OFFSET = 1.56;
@@ -154,8 +174,24 @@ export class VoxelEngine {
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
-  private readonly skyDisc: THREE.Mesh;
   private readonly cloudGroup = new THREE.Group();
+  private readonly cloudMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.72,
+    fog: true,
+  });
+  private readonly skyGroup = new THREE.Group();
+  private readonly skyTopColor = new THREE.Color();
+  private readonly skyHorizonColor = new THREE.Color();
+  private readonly skySunDir = new THREE.Vector3();
+  private skyDome!: THREE.Mesh;
+  private skyCanvas!: HTMLCanvasElement;
+  private skyCtx!: CanvasRenderingContext2D;
+  private skyTex!: THREE.CanvasTexture;
+  private sunSprite!: THREE.Sprite;
+  private moonSprite!: THREE.Sprite;
+  private stars!: THREE.Points;
   private readonly maxPointLights = isTouchDevice() ? 4 : 8;
   private readonly lightPool: THREE.PointLight[] = [];
 
@@ -248,8 +284,9 @@ export class VoxelEngine {
     }
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x7cc0f5);
-    this.scene.fog = new THREE.Fog(0x7cc0f5, 52, 128);
+    this.scene.background = new THREE.Color(0x9ecdf5);
+    // Distance haze: far terrain looks like soft smoke and never pops in
+    this.scene.fog = new THREE.Fog(0x9ecdf5, 84, 232);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -307,14 +344,8 @@ export class VoxelEngine {
     this.sunLight.position.set(60, 95, 45);
     this.scene.add(this.sunLight);
 
-    // Crisp blocky Minecraft sun / moon disc
-    this.skyDisc = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 14),
-      new THREE.MeshBasicMaterial({ color: 0xfff6b8, fog: false, side: THREE.DoubleSide }),
-    );
-    this.skyDisc.position.set(65, 86, -80);
-    this.skyDisc.lookAt(0, 6, 0);
-    this.scene.add(this.skyDisc);
+    // Realistic sky dome with gradient, glowing sun, moon and stars
+    this.buildSky();
 
     // Drifting blocky Minecraft clouds
     this.buildClouds();
@@ -383,13 +414,136 @@ export class VoxelEngine {
     this.scheduleNextFrame();
   }
 
+  private buildSky(): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 4;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d')!;
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    this.skyCanvas = canvas;
+    this.skyCtx = ctx;
+    this.skyTex = tex;
+
+    this.skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(460, 24, 16),
+      new THREE.MeshBasicMaterial({
+        map: tex,
+        side: THREE.BackSide,
+        fog: false,
+        depthWrite: false,
+        depthTest: false,
+        toneMapped: false,
+      }),
+    );
+    this.skyDome.renderOrder = -100;
+    this.skyDome.frustumCulled = false;
+    this.skyGroup.add(this.skyDome);
+
+    const makeRadial = (size: number, stops: Array<[number, string]>): THREE.CanvasTexture => {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g2 = c.getContext('2d')!;
+      const grad = g2.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      for (const [pos, color] of stops) grad.addColorStop(pos, color);
+      g2.fillStyle = grad;
+      g2.fillRect(0, 0, size, size);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    };
+
+    const sunTex = makeRadial(128, [
+      [0, 'rgba(255,255,248,1)'],
+      [0.16, 'rgba(255,248,205,1)'],
+      [0.24, 'rgba(255,232,160,0.75)'],
+      [0.5, 'rgba(255,205,120,0.22)'],
+      [1, 'rgba(255,190,90,0)'],
+    ]);
+    this.sunSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: sunTex,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+        toneMapped: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.sunSprite.scale.set(120, 120, 1);
+    this.skyGroup.add(this.sunSprite);
+
+    const moonTex = makeRadial(128, [
+      [0, 'rgba(245,249,255,1)'],
+      [0.3, 'rgba(226,236,255,1)'],
+      [0.37, 'rgba(200,220,255,0.4)'],
+      [0.7, 'rgba(160,190,255,0.12)'],
+      [1, 'rgba(140,170,255,0)'],
+    ]);
+    this.moonSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: moonTex,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+        toneMapped: false,
+      }),
+    );
+    this.moonSprite.scale.set(52, 52, 1);
+    this.skyGroup.add(this.moonSprite);
+
+    const starCount = 550;
+    const positions = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const az = Math.random() * Math.PI * 2;
+      const yy = 0.04 + Math.random() * 0.96;
+      const rr = Math.sqrt(Math.max(0, 1 - yy * yy));
+      positions[i * 3] = Math.cos(az) * rr * 440;
+      positions[i * 3 + 1] = yy * 440;
+      positions[i * 3 + 2] = Math.sin(az) * rr * 440;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.stars = new THREE.Points(
+      starGeo,
+      new THREE.PointsMaterial({
+        color: 0xffffff,
+        size: 2.0,
+        sizeAttenuation: false,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        fog: false,
+        toneMapped: false,
+      }),
+    );
+    this.stars.frustumCulled = false;
+    this.skyGroup.add(this.stars);
+
+    this.skyGroup.position.copy(this.camera.position);
+    this.scene.add(this.skyGroup);
+  }
+
+  private drawSkyGradient(): void {
+    const ctx = this.skyCtx;
+    const top = `#${this.skyTopColor.getHexString()}`;
+    const horizon = `#${this.skyHorizonColor.getHexString()}`;
+    const mid = `#${this.skyTopColor.clone().lerp(this.skyHorizonColor, 0.6).getHexString()}`;
+    const g = ctx.createLinearGradient(0, 0, 0, this.skyCanvas.height);
+    g.addColorStop(0, top);
+    g.addColorStop(0.5, `#${mid}`);
+    g.addColorStop(0.64, horizon);
+    g.addColorStop(1, horizon);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, this.skyCanvas.width, this.skyCanvas.height);
+    this.skyTex.needsUpdate = true;
+  }
+
   private buildClouds(): void {
-    const cloudMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.72,
-      fog: true,
-    });
+    const cloudMat = this.cloudMat;
     const geo = new THREE.BoxGeometry(1, 2.4, 1);
     for (let i = 0; i < 18; i++) {
       const w = 14 + (i % 4) * 8;
@@ -403,7 +557,7 @@ export class VoxelEngine {
   }
 
   // Streaming: only build chunks around the player, never the whole giant map.
-  // This keeps server/phone work tiny even on a 768 x 768 world.
+  // This keeps server/phone work tiny even on a 3072 x 3072 world.
   private refreshNearbyChunkQueue(): void {
     const pcx = Math.floor(this.pos.x / CHUNK_SIZE);
     const pcz = Math.floor(this.pos.z / CHUNK_SIZE);
@@ -889,6 +1043,7 @@ export class VoxelEngine {
   }
 
   private updateCameraTransform(): void {
+    this.skyGroup.position.copy(this.camera.position);
     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
     this.camera.quaternion.setFromEuler(this.euler);
 
@@ -1404,12 +1559,14 @@ export class VoxelEngine {
 
   public setRenderDistance(chunks: number): void {
     this.renderDistance = Math.max(3, Math.min(RENDER_DISTANCE, Math.round(chunks)));
-    const farDist = this.renderDistance * CHUNK_SIZE + 24;
-    this.camera.far = farDist + 40;
+    const maxDist = this.renderDistance * CHUNK_SIZE;
+    // Sky dome sits at radius 460, so the far plane must stay beyond it
+    this.camera.far = Math.max(700, maxDist + 120);
     this.camera.updateProjectionMatrix();
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.near = farDist * 0.45;
-      this.scene.fog.far = farDist;
+      // Fog finishes before the newest chunks appear, so they fade in from the haze
+      this.scene.fog.near = maxDist * 0.34;
+      this.scene.fog.far = maxDist - 8;
     }
   }
 
@@ -1423,35 +1580,63 @@ export class VoxelEngine {
     const mode: TimeOfDay = elev > 0.22 ? 'day' : elev > -0.18 ? 'dusk' : 'night';
     this.timeOfDay = mode;
 
-    // Smooth sun arc across sky
-    const sx = Math.cos(angle) * 95;
-    const sy = Math.max(12, Math.abs(elev) * 95 + 10);
-    const sz = -65;
-    this.sunLight.position.set(sx, sy, sz);
-    this.skyDisc.position.set(sx * 1.1, sy * 1.05, sz * 1.3);
-    this.skyDisc.lookAt(this.pos.x, this.pos.y, this.pos.z);
+    // Sun travels across the sky from east to west
+    const sx = Math.cos(angle) * 0.86;
+    const sy = elev;
+    const sz = -0.5;
+    const inv = 1 / Math.hypot(sx, sy, sz);
+    this.skySunDir.set(sx * inv, sy * inv, sz * inv);
 
-    // Smooth RGB blend between Night -> Dawn/Dusk -> Noon
-    const tDay = Math.max(0, Math.min(1, (elev + 0.15) / 0.5));
-    const tDusk = Math.max(0, 1 - Math.abs(elev) / 0.34);
+    const tDayRaw = Math.max(0, Math.min(1, (elev + 0.12) / 0.44));
+    const tDay = tDayRaw * tDayRaw * (3 - 2 * tDayRaw);
+    const tDusk = Math.max(0, 1 - Math.abs(elev) / 0.3);
 
-    const skyR = 0.05 + tDay * 0.44 + tDusk * 0.42;
-    const skyG = 0.07 + tDay * 0.68 + tDusk * 0.22;
-    const skyB = 0.15 + tDay * 0.81 + tDusk * 0.02;
+    // Bright sunny blue day, warm orange sunset, deep starry night
+    this.skyTopColor.copy(SKY_NIGHT_TOP).lerp(SKY_DAY_TOP, tDay).lerp(SKY_DUSK_TOP, tDusk * 0.78);
+    this.skyHorizonColor.copy(SKY_NIGHT_HORIZON).lerp(SKY_DAY_HORIZON, tDay).lerp(SKY_DUSK_HORIZON, tDusk * 0.85);
 
     if (this.scene.background instanceof THREE.Color) {
-      this.scene.background.setRGB(Math.min(1, skyR), Math.min(1, skyG), Math.min(1, skyB));
+      this.scene.background.copy(this.skyHorizonColor);
     }
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.setRGB(Math.min(1, skyR), Math.min(1, skyG), Math.min(1, skyB));
+      this.scene.fog.color.copy(this.skyHorizonColor);
     }
+    this.drawSkyGradient();
 
-    this.hemiLight.intensity = 0.32 + tDay * 0.6;
-    this.sunLight.intensity = 0.35 + tDay * 1.05;
-    this.sunLight.color.setRGB(1, 0.72 + tDay * 0.25, 0.52 + tDay * 0.42);
-    const discMat = this.skyDisc.material as THREE.MeshBasicMaterial;
-    if (elev >= 0) discMat.color.setHex(tDusk > 0.45 ? 0xffb36b : 0xfff5b8);
-    else discMat.color.setHex(0xdce8ff);
+    // Sun and moon sit at opposite sides of the sky
+    this.sunSprite.position.copy(this.skySunDir).multiplyScalar(420);
+    this.moonSprite.position.copy(this.skySunDir).multiplyScalar(-420);
+    const sunMat = this.sunSprite.material as THREE.SpriteMaterial;
+    const sunShow = Math.max(0, Math.min(1, (elev + 0.14) / 0.2));
+    this.sunSprite.visible = sunShow > 0.01;
+    sunMat.opacity = sunShow;
+    sunMat.color.copy(WHITE_COLOR).lerp(DUSK_SUN_COLOR, tDusk * 0.85);
+    const moonMat = this.moonSprite.material as THREE.SpriteMaterial;
+    const moonShow = Math.max(0, Math.min(1, (-elev + 0.08) / 0.24));
+    this.moonSprite.visible = moonShow > 0.01;
+    moonMat.opacity = moonShow * 0.95;
+
+    const starMat = this.stars.material as THREE.PointsMaterial;
+    const starShow = Math.max(0, Math.min(1, (-elev - 0.02) / 0.28));
+    starMat.opacity = starShow * 0.95;
+    this.stars.visible = starShow > 0.02;
+
+    // Bright daylight from the sun, soft blue moonlight at night
+    this.hemiLight.intensity = 0.3 + tDay * 0.9;
+    this.hemiLight.color.copy(NIGHT_HEMI).lerp(DAY_HEMI, tDay);
+    this.hemiLight.groundColor.copy(NIGHT_GROUND).lerp(DAY_GROUND, tDay);
+    this.sunLight.intensity = 0.3 + tDay * 1.55;
+    this.sunLight.color.copy(NIGHT_SUN_LIGHT).lerp(DAY_SUN_LIGHT, tDay).lerp(DUSK_SUN_LIGHT, tDusk * 0.7);
+    // Day: light from the sun. Night: light from the moon (always from above)
+    const flip = elev >= 0 ? 1 : -1;
+    this.sunLight.position.set(
+      this.skySunDir.x * flip * 100,
+      Math.max(0.25, this.skySunDir.y * flip) * 100,
+      this.skySunDir.z * flip * 100,
+    );
+
+    this.cloudMat.color.copy(NIGHT_CLOUD).lerp(DAY_CLOUD, tDay).lerp(DUSK_CLOUD, tDusk * 0.6);
+    this.cloudMat.opacity = 0.32 + tDay * 0.5;
     this.cloudGroup.visible = tDay > 0.18 || tDusk > 0.3;
   }
 
@@ -1835,8 +2020,17 @@ export class VoxelEngine {
     }
     this.handBlock.geometry.dispose();
     (this.handBlock.material as THREE.Material).dispose();
-    this.skyDisc.geometry.dispose();
-    (this.skyDisc.material as THREE.Material).dispose();
+    this.skyDome.geometry.dispose();
+    (this.skyDome.material as THREE.Material).dispose();
+    this.skyTex.dispose();
+    for (const sp of [this.sunSprite, this.moonSprite]) {
+      const m = sp.material as THREE.SpriteMaterial;
+      m.map?.dispose();
+      m.dispose();
+    }
+    this.stars.geometry.dispose();
+    (this.stars.material as THREE.Material).dispose();
+    this.cloudMat.dispose();
     this.opaqueMat.dispose();
     this.transMat.dispose();
     this.emissiveMat.dispose();
