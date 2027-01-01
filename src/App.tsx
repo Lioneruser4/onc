@@ -75,11 +75,13 @@ import {
   loadLocalChests,
   loadLocalFlags,
   loadLocalSigns,
+  parseEconomy,
   pickaxeName,
   saveEconomy,
   saveLocalChests,
   saveLocalFlags,
   saveLocalSigns,
+  serializeEconomy,
   swordDamageForTier,
   swordName,
   type ChestSlots,
@@ -117,7 +119,7 @@ const DEFAULT_RENDER_URL = 'https://onc-h4wi.onrender.com';
 const KEEP_ALIVE_URL = `${DEFAULT_RENDER_URL}/api/health`;
 const LANG_OPTIONS: LangCode[] = ['az', 'tr', 'ru', 'en'];
 const HOTBAR_KEY = 'craftworld_hotbar_v1';
-const CLAN_CREATE_COST = 100;
+const CLAN_CREATE_COST = 350;
 const RIPE_CROP_ITEMS: Record<number, ItemId> = {
   [BLOCK_ID.WHEAT_2]: 'wheat',
   [BLOCK_ID.CARROT_2]: 'carrot',
@@ -242,12 +244,29 @@ function VoxelGame() {
   const [stats, setStats] = useState<EngineStats>(INITIAL_STATS);
   const [onlineCount, setOnlineCount] = useState(1);
 
+  const cloudLoadedRef = useRef(false);
   const [economy, setEconomy] = useState<PlayerEconomy>(() => loadEconomy());
   const economyRef = useRef(economy);
   useEffect(() => {
     economyRef.current = economy;
     engineRef.current?.setToolTiers(economy.pickaxeTier, economy.swordTier);
-  }, [economy]);
+    if (cloudLoadedRef.current) {
+      const bed = homeBedRef.current;
+      const prof = profileRef.current;
+      void savePlayerProfile({
+        playerId: identity.playerId,
+        name: prof.name,
+        clanId: prof.clanId,
+        clanName: prof.clanName,
+        skin: prof.skin,
+        economyJson: serializeEconomy(economy),
+        hasBed: bed.hasBed,
+        bedX: bed.x,
+        bedY: bed.y,
+        bedZ: bed.z,
+      }).catch(() => {});
+    }
+  }, [economy, identity.playerId]);
 
   const [chests, setChests] = useState<Record<string, ChestSlots>>(() => loadLocalChests());
   const chestsRef = useRef(chests);
@@ -330,12 +349,10 @@ function VoxelGame() {
     initTelegramFullscreen();
     const uninstallTouchGuards = installTouchGuards();
     applyScreenRotation();
-    let gestureDone = false;
     const onGesture = () => {
-      if (gestureDone) return;
-      gestureDone = true;
-      initTelegramFullscreen();
-      ensureFullscreen();
+      if (!window.Telegram?.WebApp?.isFullscreen || !document.fullscreenElement) {
+        ensureFullscreen();
+      }
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -348,17 +365,17 @@ function VoxelGame() {
       applyScreenRotation();
       syncTelegramSafeArea();
     };
-    window.addEventListener('pointerdown', onGesture, { once: true, passive: true });
-    window.addEventListener('touchstart', onGesture, { once: true, passive: true });
-    window.addEventListener('keydown', onGesture, { once: true });
+    window.addEventListener('touchend', onGesture, { passive: true });
+    window.addEventListener('click', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     window.addEventListener('screenrotationchange', onResize);
     return () => {
       uninstallTouchGuards();
-      window.removeEventListener('pointerdown', onGesture);
-      window.removeEventListener('touchstart', onGesture);
+      window.removeEventListener('touchend', onGesture);
+      window.removeEventListener('click', onGesture);
       window.removeEventListener('keydown', onGesture);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('resize', onResize);
@@ -416,12 +433,12 @@ function VoxelGame() {
       const engine = engineRef.current;
       if (engine) saveLocalDeltas(engine.exportChunkDeltas());
       for (const k of dirtyChunkKeys) dirtyQueueRef.current.add(k);
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-      // Save to the cloud almost instantly (80 ms debounce)
-      saveTimerRef.current = window.setTimeout(() => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
-        void flushSave();
-      }, 80);
+      }
+      // Flush immediately to the cloud on every change
+      void flushSave();
     },
     [flushSave],
   );
@@ -643,8 +660,8 @@ function VoxelGame() {
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionAttempts: Infinity,
-      reconnectionDelay: 1200,
-      reconnectionDelayMax: 5000,
+      reconnectionDelay: 600,
+      reconnectionDelayMax: 3000,
       timeout: 15000,
     });
     let failCount = 0;
@@ -1121,6 +1138,20 @@ function VoxelGame() {
           setNameDraft(identity.fromTelegram ? identity.name : myProf.name || identity.name);
           setClanId(myProf.clanId);
           setClanName(myProf.clanName);
+          const restoredEco = parseEconomy(myProf.economyJson);
+          if (restoredEco) {
+            const finalEco: PlayerEconomy = isOwner
+              ? {
+                  ...restoredEco,
+                  coins: Math.max(restoredEco.coins, 999999),
+                  pickaxeTier: 3,
+                  swordTier: 3,
+                  armorTier: 3,
+                }
+              : restoredEco;
+            setEconomy(finalEco);
+            saveEconomy(finalEco);
+          }
           if (myProf.skin) {
             const parsed = parseAvatarColors(myProf.skin, identity.playerId);
             setAvatarColors(parsed);
@@ -1147,12 +1178,14 @@ function VoxelGame() {
             clanId: '',
             clanName: '',
             skin: profileRef.current.skin,
+            economyJson: serializeEconomy(economyRef.current),
             hasBed: false,
             bedX: 0,
             bedY: 23,
             bedZ: 0,
           });
         }
+        cloudLoadedRef.current = true;
 
         if (unseen.length > 0) setRaidAlerts(unseen);
       } catch {
@@ -1401,7 +1434,7 @@ function VoxelGame() {
 
   const handleCreateClan = async (rawName: string) => {
     if (economyRef.current.coins < CLAN_CREATE_COST) {
-      throw new Error(`Klan yaratmaq üçün ${CLAN_CREATE_COST} sikkə lazımdır.`);
+      throw new Error(`Klan yaratmaq üçün ${CLAN_CREATE_COST} qızıl lazımdır.`);
     }
     const created = await createPermanentClan(rawName, identity.playerId, playerName);
     setEconomy((prev) => {
@@ -2838,11 +2871,11 @@ function VoxelGame() {
                     return next;
                   });
                   socketRef.current?.emit('player:armor', { tier: 3 });
-                  showToast('999,999 sikkə + Almaz set verildi!');
+                  showToast('999,999 qızıl + Almaz set verildi!');
                 }}
                 className="col-span-2 rounded-lg bg-amber-500/90 hover:bg-amber-400 py-2 text-xs font-bold text-slate-950 cursor-pointer"
               >
-                999,999 sikkə + Almaz Kazma / Qılınc / Zireh
+                999,999 qızıl + Almaz Kazma / Qılınc / Zireh
               </button>
             </div>
 

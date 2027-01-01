@@ -93,6 +93,10 @@ async function startServer() {
       methods: ['GET', 'POST'],
     },
     transports: ['websocket', 'polling'],
+    perMessageDeflate: false,
+    httpCompression: false,
+    pingInterval: 10000,
+    pingTimeout: 5000,
   });
 
   // In-memory authoritative real-time state
@@ -117,7 +121,8 @@ async function startServer() {
   // Crops grow in 2 stages (seed -> sprout -> ripe) and sync to everyone
   const CROP_NEXT: Record<number, number> = { 35: 36, 36: 37, 38: 39, 39: 40, 41: 42, 42: 43 };
   const scheduleCropGrowth = (key: string, wx: number, wy: number, wz: number, currentId: number, stage: number): void => {
-    const delayMs = stage === 0 ? 45_000 : 60_000;
+    // Max 1 hour total growth time (15 min -> sprout, 20 min -> ripe = 35 min total)
+    const delayMs = stage === 0 ? 15 * 60_000 : 20 * 60_000;
     setTimeout(() => {
       if (recentBlocks.get(key) !== currentId) return;
       const nextId = CROP_NEXT[currentId];
@@ -310,7 +315,7 @@ async function startServer() {
       if (victim.deadUntil && now < victim.deadUntil) return;
       if (now - victim.lastHitAt < 260) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
-      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 11.5 : 8.8;
+      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 22.0 : 18.0;
       if (dist > maxAttackDist) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));

@@ -294,6 +294,33 @@ export class VoxelWorldData {
         }
       }
 
+      // 3. Natural wild crop & farmland patches on flat grassy plains for farming
+      const farmRoll = hash2(cx * 17 + 3, cz * 31 + 7, 701);
+      if (farmRoll > 0.58) {
+        const fx0 = 3 + Math.floor(hash2(cx, cz, 702) * 6);
+        const fz0 = 3 + Math.floor(hash2(cx, cz, 703) * 6);
+        const cropKind = Math.floor(hash2(cx, cz, 704) * 3); // 0=wheat, 1=carrot, 2=potato
+        const baseCrop = cropKind === 0 ? BLOCK_ID.WHEAT_0 : cropKind === 1 ? BLOCK_ID.CARROT_0 : BLOCK_ID.POTATO_0;
+        for (let oz = 0; oz < 4; oz++) {
+          for (let ox = 0; ox < 4; ox++) {
+            const lx = fx0 + ox;
+            const lz = fz0 + oz;
+            if (lx >= CHUNK_SIZE || lz >= CHUNK_SIZE) continue;
+            if (hash2(baseWX + lx, baseWZ + lz, 705) < 0.22) continue;
+            const wx = baseWX + lx;
+            const wz = baseWZ + lz;
+            const h = getTerrainHeight(wx, wz);
+            if (h >= 34 || h + 1 >= CHUNK_HEIGHT) continue;
+            if (arr[localIndex(lx, h, lz)] !== BLOCK_ID.GRASS) continue;
+            if (arr[localIndex(lx, h + 1, lz)] !== BLOCK_ID.AIR) continue;
+            arr[localIndex(lx, h, lz)] = BLOCK_ID.FARMLAND;
+            const stageRoll = hash2(wx, wz, 706);
+            const stageOffset = stageRoll > 0.72 ? 2 : stageRoll > 0.35 ? 1 : 0;
+            arr[localIndex(lx, h + 1, lz)] = baseCrop + stageOffset;
+          }
+        }
+      }
+
       // 3. Apply sparse player deltas on top of natural terrain & trees
       const deltaMap = this.deltas.get(key);
       if (deltaMap) {

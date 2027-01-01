@@ -1100,7 +1100,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = this.ownerMode ? 10.5 : 7.8;
+    let bestDist = this.ownerMode ? 20.0 : 16.0;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {
@@ -1111,7 +1111,7 @@ export class VoxelEngine {
       const dist = Math.hypot(tx, ty, tz);
       if (dist > bestDist || dist < 0.05) return;
       const dot = (tx * this.camForward.x + ty * this.camForward.y + tz * this.camForward.z) / dist;
-      if (dot > 0.68) {
+      if (dot > 0.62) {
         bestDist = dist;
         best = { socketId, playerId: rp.playerId, name: rp.name };
       }
@@ -2061,7 +2061,7 @@ export class VoxelEngine {
     this.updateParticles(dt);
 
     // Smooth remote player avatar interpolation & distance cap
-    const lerpK = 1 - Math.exp(-dt * 28);
+    const lerpK = 1 - Math.exp(-dt * 42);
     const nowMs = performance.now();
     const px = this.pos.x;
     const pz = this.pos.z;
@@ -2088,8 +2088,8 @@ export class VoxelEngine {
         continue;
       }
       rp.avatar.root.visible = true;
-      // Tight extrapolation keeps moving opponents responsive without rubber-banding
-      const age = Math.min(0.10, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
+      // Minimal extrapolation keeps moving opponents crisp and responsive
+      const age = Math.min(0.08, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
       this.remotePredict.set(
         rp.targetPos.x + rp.velocity.x * age,
         rp.targetPos.y + rp.velocity.y * age,
@@ -2100,9 +2100,9 @@ export class VoxelEngine {
       rp.avatar.animate(dt, rp.moving, rp.targetPitch);
     }
 
-    // Broadcast local movement at ~30 Hz for low latency
+    // Broadcast local movement at MAX refresh Hz whenever moving/turning (0.4s keepalive when still)
     this.moveBroadcastTimer += dt;
-    if (this.moveBroadcastTimer >= 0.033) {
+    if (this.movingNow || Math.abs(this.vel.y) > 0.05 || this.moveBroadcastTimer >= 0.4) {
       this.moveBroadcastTimer = 0;
       this.callbacks.onPlayerMove?.(this.pos.x, this.pos.y, this.pos.z, this.yaw, this.pitch, this.movingNow);
     }

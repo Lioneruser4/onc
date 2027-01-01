@@ -167,8 +167,9 @@ export function initTelegramFullscreen(): void {
       tg.ready?.();
       tg.expand?.();
       tg.disableVerticalSwipes?.();
-      const canFs = typeof tg.isVersionAtLeast === 'function' ? tg.isVersionAtLeast('8.0') : Boolean(tg.requestFullscreen);
-      if (canFs) tg.requestFullscreen?.();
+      if (!tg.isFullscreen && typeof tg.requestFullscreen === 'function') {
+        tg.requestFullscreen();
+      }
       if (!fullscreenListenersBound) {
         fullscreenListenersBound = true;
         const onChange = () => {
@@ -203,7 +204,9 @@ export function ensureFullscreen(): void {
   const tg = window.Telegram?.WebApp;
   try {
     tg?.expand?.();
-    tg?.requestFullscreen?.();
+    if (tg && !tg.isFullscreen && typeof tg.requestFullscreen === 'function') {
+      tg.requestFullscreen();
+    }
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
       void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
     }
@@ -247,7 +250,7 @@ export function getPlayerIdentity(): PlayerIdentity {
   if (tgUser && tgUser.id) {
     const playerId = sanitizeId(`tg_${tgUser.id}`);
     const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
-    const name = sanitizeName(tgUser.username || fullName || `User${tgUser.id}`);
+    const name = sanitizeName(fullName || tgUser.username || `User${tgUser.id}`);
     return {
       playerId,
       name,

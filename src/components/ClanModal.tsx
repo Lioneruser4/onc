@@ -129,7 +129,7 @@ export function ClanModal({
         ) : (
           <div className="space-y-2">
             <label className="text-xs text-white/75 font-medium">
-              Yeni Klan Yarat — <span className="text-yellow-300 font-semibold">100 sikkə</span>
+              Yeni Klan Yarat — <span className="text-yellow-300 font-semibold">350 qızıl</span>
             </label>
             <div className="flex gap-2">
               <input
@@ -146,7 +146,7 @@ export function ClanModal({
                 onClick={() => void handleCreate()}
                 className="rounded-lg bg-red-600 hover:bg-red-500 px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
               >
-                Yarat ($100)
+                Yarat ($350)
               </button>
             </div>
             {error && <p className="text-[11px] text-red-300">{error}</p>}
