@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { ToolTier } from '../game/economy';
+import { buildToolMesh, disposeToolMesh, type ToolKind } from './tools';
 
 export interface AvatarColors {
   shirt: string;
@@ -190,6 +192,8 @@ export class MinecraftAvatar {
   private readonly shirtMat: THREE.MeshLambertMaterial;
   private readonly pantsMat: THREE.MeshLambertMaterial;
   private readonly shoeMat: THREE.MeshLambertMaterial;
+  private heldToolMesh: THREE.Group;
+  private heldToolKey = 'axe:0';
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
   constructor(playerId: string, name: string, clanName: string, initialColors?: AvatarColors) {
@@ -257,24 +261,11 @@ export class MinecraftAvatar {
     const rFore = new THREE.Mesh(foreGeo, this.skinMat);
     rFore.position.y = -0.4;
 
-    // 3D Minecraft Axe held in every player's right hand
-    const axeHandleGeo = AXE_HANDLE_GEO;
-    const axeHeadGeo = AXE_HEAD_GEO;
-    const axeEdgeGeo = AXE_EDGE_GEO;
-    const woodMat = AXE_WOOD_MAT;
-    const steelMat = AXE_STEEL_MAT;
-    const edgeMat = AXE_EDGE_MAT;
-    const axeGroup = new THREE.Group();
-    const axeHandle = new THREE.Mesh(axeHandleGeo, woodMat);
-    axeHandle.position.set(0, 0.14, 0);
-    const axeHead = new THREE.Mesh(axeHeadGeo, steelMat);
-    axeHead.position.set(0, 0.36, 0.12);
-    const axeEdge = new THREE.Mesh(axeEdgeGeo, edgeMat);
-    axeEdge.position.set(0, 0.34, 0.28);
-    axeGroup.add(axeHandle, axeHead, axeEdge);
-    axeGroup.position.set(0, -0.52, 0.16);
-    axeGroup.rotation.x = Math.PI * 0.34;
-    this.rightArmPivot.add(rSleeve, rFore, axeGroup);
+    // Dynamic 3D Minecraft tool (Axe / Pickaxe / Sword per tier) held in player's right hand
+    this.heldToolMesh = buildToolMesh('axe', 0);
+    this.heldToolMesh.position.set(0, -0.52, 0.16);
+    this.heldToolMesh.rotation.x = Math.PI * 0.34;
+    this.rightArmPivot.add(rSleeve, rFore, this.heldToolMesh);
     this.root.add(this.leftArmPivot, this.rightArmPivot);
 
     // Head
@@ -354,7 +345,20 @@ export class MinecraftAvatar {
     }
   }
 
+  public setHeldTool(kind: ToolKind, tier: ToolTier): void {
+    const key = `${kind}:${tier}`;
+    if (key === this.heldToolKey) return;
+    this.heldToolKey = key;
+    this.rightArmPivot.remove(this.heldToolMesh);
+    disposeToolMesh(this.heldToolMesh);
+    this.heldToolMesh = buildToolMesh(kind, tier);
+    this.heldToolMesh.position.set(0, -0.52, 0.16);
+    this.heldToolMesh.rotation.x = Math.PI * 0.34;
+    this.rightArmPivot.add(this.heldToolMesh);
+  }
+
   public dispose(): void {
+    disposeToolMesh(this.heldToolMesh);
     this.currentTagTex.dispose();
     for (const d of this.disposables) d.dispose();
   }

@@ -4,6 +4,7 @@ import { BLOCK_ID, BLOCKS, isOpaqueBlock, isSolidBlock, type BlockId } from './b
 import { getAtlasBundle } from './atlas';
 import { buildChunkGeometry } from './mesher';
 import { MinecraftAvatar, parseAvatarColors, type AvatarColors } from './avatar';
+import { buildToolMesh, disposeToolMesh, type ToolKind } from './tools';
 import {
   CHUNK_HEIGHT,
   CHUNK_SIZE,
@@ -142,7 +143,7 @@ const GRAVITY = 26;
 const JUMP_VEL = 9.0;
 const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
-const REACH_DISTANCE = 2.6;
+const REACH_DISTANCE = 5.2;
 const CHUNK_CULL_PAD = 14;
 const MAX_VISIBLE_AVATARS = 20;
 
@@ -207,9 +208,14 @@ export class VoxelEngine {
   private localClan = '';
   private thirdPerson = false;
   private readonly handGroup = new THREE.Group();
-  private readonly handBlock: THREE.Mesh;
+  private heldToolMesh: THREE.Group;
+  private activeToolKey = 'axe:0';
+  private preferredToolKind: ToolKind = 'axe';
   private handSwing = 0;
   private handBob = 0;
+  private lastSentMoving = false;
+  private lastSentYaw = 0;
+  private lastSentY = 0;
 
   // Remote multiplayer Minecraft avatars
   private readonly remotePlayers = new Map<string, RemotePlayerEntry>();
@@ -382,24 +388,11 @@ export class VoxelEngine {
     this.localAvatar.root.visible = false;
     this.scene.add(this.localAvatar.root);
 
-    // First-person 3D Minecraft Axe held in right hand (everyone carries an axe!)
-    const hbGeo = new THREE.BoxGeometry(0.06, 0.56, 0.06);
-    const hbMat = new THREE.MeshLambertMaterial({ color: 0x7c532d });
-    this.handBlock = new THREE.Mesh(hbGeo, hbMat);
-    const axeHead = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.22, 0.26),
-      new THREE.MeshLambertMaterial({ color: 0xcbd5e1 }),
-    );
-    axeHead.position.set(0, 0.22, -0.1);
-    const axeBlade = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.18, 0.08),
-      new THREE.MeshLambertMaterial({ color: 0xf1f5f9 }),
-    );
-    axeBlade.position.set(0, 0.2, -0.24);
-    this.handBlock.add(axeHead, axeBlade);
-    this.handBlock.position.set(0.46, -0.34, -0.62);
-    this.handBlock.rotation.set(0.28, 0.42, -0.18);
-    this.handGroup.add(this.handBlock);
+    // First-person tiered 3D Minecraft tool (Pickaxe / Sword / Axe from tools.ts)
+    this.heldToolMesh = buildToolMesh('axe', 0);
+    this.heldToolMesh.position.set(0.46, -0.34, -0.62);
+    this.heldToolMesh.rotation.set(0.28, 0.42, -0.18);
+    this.handGroup.add(this.heldToolMesh);
     this.camera.add(this.handGroup);
     this.scene.add(this.camera);
 
@@ -890,7 +883,7 @@ export class VoxelEngine {
     let nz = 0;
     let dist = 0;
 
-    const maxReach = this.ownerMode ? 6.5 : REACH_DISTANCE;
+    const maxReach = this.ownerMode ? 13.0 : REACH_DISTANCE;
     for (let i = 0; i < 64 && dist <= maxReach; i++) {
       const id = this.world.getBlock(x, y, z);
       if (id !== BLOCK_ID.AIR) {
@@ -1071,8 +1064,8 @@ export class VoxelEngine {
       swingZ = Math.sin(p * Math.PI) * 0.14;
     }
     this.handGroup.visible = !this.thirdPerson;
-    this.handBlock.position.set(0.46 + bobX, -0.36 + bobY, -0.62 - swingZ);
-    this.handBlock.rotation.set(0.28 - swingRot, 0.58, -0.14 + swingRot * 0.4);
+    this.heldToolMesh.position.set(0.46 + bobX, -0.36 + bobY, -0.62 - swingZ);
+    this.heldToolMesh.rotation.set(0.28 - swingRot, 0.58, -0.14 + swingRot * 0.4);
 
     this.updateCameraTransform();
   }
@@ -1100,7 +1093,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = this.ownerMode ? 20.0 : 16.0;
+    let bestDist = this.ownerMode ? 40.0 : 32.0;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {
@@ -1119,9 +1112,32 @@ export class VoxelEngine {
     return best;
   }
 
+  private applyHeldTool(kind: ToolKind, tier: ToolTier): void {
+    const key = `${kind}:${tier}`;
+    if (key === this.activeToolKey) return;
+    this.activeToolKey = key;
+    this.handGroup.remove(this.heldToolMesh);
+    disposeToolMesh(this.heldToolMesh);
+    this.heldToolMesh = buildToolMesh(kind, tier);
+    this.heldToolMesh.position.set(0.46, -0.34, -0.62);
+    this.heldToolMesh.rotation.set(0.28, 0.42, -0.18);
+    this.handGroup.add(this.heldToolMesh);
+    this.localAvatar.setHeldTool(kind, tier);
+  }
+
   public setToolTiers(pickaxeTier: ToolTier, swordTier: ToolTier): void {
+    const swordUp = swordTier > this.swordTier;
+    const pickUp = pickaxeTier > this.pickaxeTier;
     this.pickaxeTier = pickaxeTier;
     this.swordTier = swordTier;
+    if (swordUp) this.preferredToolKind = 'sword';
+    else if (pickUp) this.preferredToolKind = 'pickaxe';
+    else if (pickaxeTier === 0 && swordTier === 0) this.preferredToolKind = 'axe';
+    else if (this.preferredToolKind === 'axe') {
+      this.preferredToolKind = swordTier >= pickaxeTier ? 'sword' : 'pickaxe';
+    }
+    const tier = this.preferredToolKind === 'sword' ? swordTier : pickaxeTier;
+    this.applyHeldTool(this.preferredToolKind, tier);
   }
 
   public setOwnerMode(enabled: boolean): void {
@@ -1266,6 +1282,7 @@ export class VoxelEngine {
 
     const targetPlayer = this.findAttackablePlayer();
     if (targetPlayer) {
+      if (this.swordTier > 0) this.applyHeldTool('sword', this.swordTier);
       sfx.playHit();
       this.callbacks.onAttackPlayer?.(targetPlayer.socketId, targetPlayer.playerId, targetPlayer.name);
       return;
@@ -1273,6 +1290,7 @@ export class VoxelEngine {
 
     const hit = this.currentTarget ?? this.raycastVoxel();
     if (!hit) return;
+    if (this.pickaxeTier > 0) this.applyHeldTool('pickaxe', this.pickaxeTier);
     const def = BLOCKS[hit.blockId];
     const hitKey = `${hit.x},${hit.y},${hit.z}`;
     const instantOwnerBreak = this.ownerMode && this.ownerOneHit;
@@ -2060,8 +2078,8 @@ export class VoxelEngine {
     this.updatePhysics(dt);
     this.updateParticles(dt);
 
-    // Smooth remote player avatar interpolation & distance cap
-    const lerpK = 1 - Math.exp(-dt * 42);
+    // Crisp direct remote player interpolation with zero overshoot
+    const lerpK = 1 - Math.exp(-dt * 45);
     const nowMs = performance.now();
     const px = this.pos.x;
     const pz = this.pos.z;
@@ -2088,8 +2106,8 @@ export class VoxelEngine {
         continue;
       }
       rp.avatar.root.visible = true;
-      // Minimal extrapolation keeps moving opponents crisp and responsive
-      const age = Math.min(0.08, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
+      // Short 30ms lead avoids bufferbloat rubber-banding while keeping motion immediate
+      const age = Math.min(0.03, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
       this.remotePredict.set(
         rp.targetPos.x + rp.velocity.x * age,
         rp.targetPos.y + rp.velocity.y * age,
@@ -2100,11 +2118,29 @@ export class VoxelEngine {
       rp.avatar.animate(dt, rp.moving, rp.targetPitch);
     }
 
-    // Broadcast local movement at MAX refresh Hz whenever moving/turning (0.4s keepalive when still)
+    // Smart edge-triggered + 22 Hz capped movement stream eliminates mobile WebSocket bufferbloat!
     this.moveBroadcastTimer += dt;
-    if (this.movingNow || Math.abs(this.vel.y) > 0.05 || this.moveBroadcastTimer >= 0.4) {
+    const moveStateChanged = this.movingNow !== this.lastSentMoving;
+    const turnedOrJumped =
+      Math.abs(this.yaw - this.lastSentYaw) > 0.14 || Math.abs(this.pos.y - this.lastSentY) > 0.15;
+    if (
+      moveStateChanged ||
+      (this.movingNow && this.moveBroadcastTimer >= 0.045) ||
+      (turnedOrJumped && this.moveBroadcastTimer >= 0.045) ||
+      this.moveBroadcastTimer >= 0.45
+    ) {
       this.moveBroadcastTimer = 0;
-      this.callbacks.onPlayerMove?.(this.pos.x, this.pos.y, this.pos.z, this.yaw, this.pitch, this.movingNow);
+      this.lastSentMoving = this.movingNow;
+      this.lastSentYaw = this.yaw;
+      this.lastSentY = this.pos.y;
+      this.callbacks.onPlayerMove?.(
+        Math.round(this.pos.x * 100) / 100,
+        Math.round(this.pos.y * 100) / 100,
+        Math.round(this.pos.z * 100) / 100,
+        Math.round(this.yaw * 1000) / 1000,
+        Math.round(this.pitch * 1000) / 1000,
+        this.movingNow,
+      );
     }
 
     // Update target wireframe block outline
@@ -2231,14 +2267,7 @@ export class VoxelEngine {
     });
     this.flagSprites.clear();
     this.localAvatar.dispose();
-    for (const child of this.handBlock.children) {
-      if (child instanceof THREE.Mesh) {
-        child.geometry.dispose();
-        if (child.material instanceof THREE.Material) child.material.dispose();
-      }
-    }
-    this.handBlock.geometry.dispose();
-    (this.handBlock.material as THREE.Material).dispose();
+    disposeToolMesh(this.heldToolMesh);
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();
     this.skyTex.dispose();

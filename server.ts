@@ -274,22 +274,26 @@ async function startServer() {
         p.moving = Boolean(payload.moving);
         if (typeof payload.speaking === 'boolean') p.speaking = payload.speaking;
 
+        // Round coordinates to reduce packet size on mobile networks
         const movePayload = {
           socketId: socket.id,
           playerId: p.playerId,
           name: p.name,
           clanName: p.clanName,
           skin: p.skin,
-          x: p.x,
-          y: p.y,
-          z: p.z,
-          yaw: p.yaw,
-          pitch: p.pitch,
+          x: Math.round(p.x * 100) / 100,
+          y: Math.round(p.y * 100) / 100,
+          z: Math.round(p.z * 100) / 100,
+          yaw: Math.round(p.yaw * 1000) / 1000,
+          pitch: Math.round(p.pitch * 1000) / 1000,
           moving: p.moving,
           speaking: p.speaking,
         };
-        // Volatile broadcast prevents stale movement queues from freezing backgrounded clients on resume
-        socket.broadcast.volatile.emit('player:moved', movePayload);
+        if (p.moving) {
+          socket.broadcast.volatile.emit('player:moved', movePayload);
+        } else {
+          socket.broadcast.emit('player:moved', movePayload);
+        }
       },
     );
 
@@ -315,7 +319,7 @@ async function startServer() {
       if (victim.deadUntil && now < victim.deadUntil) return;
       if (now - victim.lastHitAt < 260) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
-      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 22.0 : 18.0;
+      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 44.0 : 36.0;
       if (dist > maxAttackDist) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));

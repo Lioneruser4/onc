@@ -183,6 +183,12 @@ export function initTelegramFullscreen(): void {
           tryLockLandscape();
         });
         tg.onEvent?.('viewportChanged', onChange);
+        tg.onEvent?.('activated', () => {
+          tg.expand?.();
+          if (!tg.isFullscreen && typeof tg.requestFullscreen === 'function') tg.requestFullscreen();
+          onChange();
+          tryLockLandscape();
+        });
       }
     } catch {
       // Fallback cleanly in older Telegram clients
