@@ -26,6 +26,7 @@ export interface PlayerProfile {
   name: string;
   clanId: string;
   clanName: string;
+  skin?: string;
   hasBed: boolean;
   bedX: number;
   bedY: number;
@@ -205,9 +206,10 @@ export async function loadPlayerProfile(playerId: string): Promise<PlayerProfile
       name: String(d.name || 'Oyunçu'),
       clanId: String(d.clanId || ''),
       clanName: String(d.clanName || ''),
+      skin: typeof d.skin === 'string' ? d.skin : '',
       hasBed: Boolean(d.hasBed),
       bedX: Number(d.bedX || 0),
-      bedY: Number(d.bedY || 7),
+      bedY: Number(d.bedY || 23),
       bedZ: Number(d.bedZ || 0),
     };
   } catch (err) {
@@ -224,6 +226,7 @@ export async function savePlayerProfile(profile: PlayerProfile): Promise<void> {
       name: profile.name.slice(0, 32) || 'Oyunçu',
       clanId: profile.clanId.slice(0, 40),
       clanName: profile.clanName.slice(0, 20),
+      skin: (profile.skin || '').slice(0, 42),
       hasBed: Boolean(profile.hasBed),
       bedX: Math.max(-512, Math.min(512, Math.round(profile.bedX))),
       bedY: Math.max(0, Math.min(128, Math.round(profile.bedY))),

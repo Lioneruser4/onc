@@ -3,22 +3,21 @@ import { io, type Socket } from 'socket.io-client';
 import {
   AlertTriangle,
   BedDouble,
-  Cloud,
-  CloudOff,
-  Feather,
+  Globe,
   Grid2x2,
+  Heart,
   Home,
   Maximize2,
   MessageSquare,
   Mic,
   MicOff,
-  Moon,
   Move,
+  Palette,
+  Play,
   RotateCcw,
+  RotateCw,
   Settings,
   Shield,
-  Sun,
-  Sunset,
   User as UserIcon,
   Users,
   X,
@@ -48,28 +47,39 @@ import {
   initTelegramFullscreen,
   requestBrowserFullscreen,
   saveLocalPlayerName,
+  tryLockLandscape,
 } from './game/telegram';
 import { DEFAULT_HUD_PREFS, loadHudPrefs, saveHudPrefs, type HudPreferences } from './game/hudPrefs';
+import { detectInitialLang, getT, LANG_LABELS, saveLang, type LangCode } from './game/i18n';
 import { ProximityVoiceManager, type RemoteSpeakerInfo } from './game/voice';
 import { getAtlasBundle } from './voxel/atlas';
 import { BLOCK_ID, BLOCKS, DEFAULT_HOTBAR, PLACEABLE_BLOCKS, type BlockCategory, type BlockId } from './voxel/blocks';
-import { VoxelEngine, type EngineStats, type RemotePlayerPayload, type TimeOfDay } from './voxel/VoxelEngine';
+import { VoxelEngine, type EngineStats, type RemotePlayerPayload } from './voxel/VoxelEngine';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TouchPad } from './components/TouchPad';
 import { ClanModal } from './components/ClanModal';
 import { ChatDrawer, type ChatMsgItem } from './components/ChatDrawer';
+import { OutfitModal } from './components/OutfitModal';
+import {
+  getDefaultAvatarColors,
+  parseAvatarColors,
+  serializeAvatarColors,
+  type AvatarColors,
+} from './voxel/avatar';
 
-type SaveStatus = 'local' | 'saved' | 'saving' | 'error';
 type CatalogTab = 'all' | BlockCategory;
+
+const DEFAULT_RENDER_URL = 'https://onc-h4wi.onrender.com';
+const KEEP_ALIVE_URL = `${DEFAULT_RENDER_URL}/api/health`;
+const LANG_OPTIONS: LangCode[] = ['az', 'tr', 'ru', 'en'];
 
 const INITIAL_STATS: EngineStats = {
   fps: 60,
   visibleChunks: 0,
   totalChunks: 0,
   px: 0,
-  py: 7,
+  py: 23,
   pz: 6,
-  flying: false,
   thirdPerson: false,
   pointerLocked: false,
   blockCount: 0,
@@ -90,6 +100,20 @@ function VoxelGame() {
   const bedOwnersRef = useRef<PlayerProfile[]>([]);
   const remotePosRef = useRef<Map<string, RemoteSpeakerInfo>>(new Map());
   const lastRaidPingRef = useRef<number>(0);
+  const hurtTimerRef = useRef<number | null>(null);
+  const fruitTimersRef = useRef<number[]>([]);
+
+  const [lang, setLang] = useState<LangCode>(() => detectInitialLang());
+  const t = useMemo(() => getT(lang), [lang]);
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  const [inLobby, setInLobby] = useState(true);
+  const [hp, setHp] = useState(100);
+  const hpRef = useRef(100);
+  const [hurtFlash, setHurtFlash] = useState(false);
 
   const [playerName, setPlayerName] = useState(identity.name);
   const [clanId, setClanId] = useState('');
@@ -97,20 +121,32 @@ function VoxelGame() {
   const [homeBed, setHomeBed] = useState<{ hasBed: boolean; x: number; y: number; z: number }>({
     hasBed: false,
     x: 0,
-    y: 7,
+    y: 23,
     z: 0,
   });
-
-  const profileRef = useRef({ name: identity.name, clanId: '', clanName: '' });
+  const homeBedRef = useRef(homeBed);
   useEffect(() => {
-    profileRef.current = { name: playerName, clanId, clanName };
+    homeBedRef.current = homeBed;
+  }, [homeBed]);
+
+  const [avatarColors, setAvatarColors] = useState<AvatarColors>(() => getDefaultAvatarColors(identity.playerId));
+
+  const profileRef = useRef({
+    name: identity.name,
+    clanId: '',
+    clanName: '',
+    skin: serializeAvatarColors(getDefaultAvatarColors(identity.playerId)),
+  });
+  useEffect(() => {
+    const skinStr = serializeAvatarColors(avatarColors);
+    profileRef.current = { name: playerName, clanId, clanName, skin: skinStr };
     engineRef.current?.updateLocalIdentity(playerName, clanName);
-  }, [playerName, clanId, clanName]);
+    engineRef.current?.setLocalAvatarColors(avatarColors);
+  }, [playerName, clanId, clanName, avatarColors]);
 
   const [hotbar, setHotbar] = useState<BlockId[]>(DEFAULT_HOTBAR);
   const [activeSlot, setActiveSlot] = useState(0);
   const [stats, setStats] = useState<EngineStats>(INITIAL_STATS);
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
   const [renderDistance, setRenderDistance] = useState(6);
   const [onlineCount, setOnlineCount] = useState(1);
 
@@ -119,6 +155,7 @@ function VoxelGame() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clanOpen, setClanOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [outfitOpen, setOutfitOpen] = useState(false);
   const [editingHud, setEditingHud] = useState(false);
 
   const [clans, setClans] = useState<ClanRecord[]>([]);
@@ -131,7 +168,6 @@ function VoxelGame() {
   const [bedSavingPct, setBedSavingPct] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTick, setToastTick] = useState(0);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>('local');
   const [nameDraft, setNameDraft] = useState(identity.name);
 
   const activeBlockId = hotbar[activeSlot];
@@ -150,13 +186,28 @@ function VoxelGame() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 1900);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setToast(null), 1900);
+    return () => window.clearTimeout(timer);
   }, [toast, toastTick]);
 
-  // Telegram auto-fullscreen immediately on mount
+  // Telegram auto-fullscreen + landscape orientation immediately on mount
   useEffect(() => {
     initTelegramFullscreen();
+  }, []);
+
+  // Keep Render server awake forever: ping every 50 seconds
+  useEffect(() => {
+    const ping = () => {
+      void fetch(KEEP_ALIVE_URL, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+    };
+    ping();
+    const id = window.setInterval(ping, 50_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const handleChangeLang = useCallback((next: LangCode) => {
+    setLang(next);
+    saveLang(next);
   }, []);
 
   const updatePrefs = useCallback((patch: Partial<HudPreferences>) => {
@@ -179,14 +230,12 @@ function VoxelGame() {
     dirtyQueueRef.current.clear();
 
     saveLocalDeltas(engine.exportChunkDeltas());
-    setSaveStatus('saving');
     try {
       const chunkMap = new Map<string, Map<number, number>>();
       for (const k of keys) chunkMap.set(k, engine.getChunkDeltaMap(k));
       await saveSharedDirtyChunks(identity.playerId, chunkMap);
-      setSaveStatus('saved');
     } catch {
-      setSaveStatus('error');
+      // Silently retry on next block change while keeping local backup intact
     }
   }, [identity.playerId]);
 
@@ -195,7 +244,6 @@ function VoxelGame() {
       const engine = engineRef.current;
       if (engine) saveLocalDeltas(engine.exportChunkDeltas());
       for (const k of dirtyChunkKeys) dirtyQueueRef.current.add(k);
-      setSaveStatus('saving');
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
@@ -254,6 +302,26 @@ function VoxelGame() {
       {
         onStats: (next) => setStats(next),
         onBlockChanged: (wx, wy, wz, prevId, nextId, dirtyKeys) => {
+          if (prevId === BLOCK_ID.FRUIT && nextId === BLOCK_ID.AIR) {
+            // Fruit restores +20 HP (capped at 100) and respawns in 5-10 minutes
+            const current = hpRef.current;
+            const nextHp = Math.min(100, current + 20);
+            hpRef.current = nextHp;
+            setHp(nextHp);
+            socketRef.current?.emit('player:heal', { amount: 20 });
+            socketRef.current?.emit('fruit:picked', { wx, wy, wz });
+            socketRef.current?.emit('block:set', { wx, wy, wz, blockId: BLOCK_ID.AIR });
+            showToast(current >= 100 ? tRef.current.hpFull : `${tRef.current.fruitHealed} (${nextHp}/100)`);
+
+            // Offline / local fallback respawn after 5-10 minutes
+            const respawnMs = 300_000 + Math.floor(Math.random() * 300_000);
+            const timerId = window.setTimeout(() => {
+              engineRef.current?.setRemoteBlock(wx, wy, wz, BLOCK_ID.FRUIT);
+            }, respawnMs);
+            fruitTimersRef.current.push(timerId);
+            return;
+          }
+
           scheduleFastSave(dirtyKeys);
           socketRef.current?.emit('block:set', { wx, wy, wz, blockId: nextId });
           if (nextId === BLOCK_ID.AIR && prevId !== BLOCK_ID.AIR) {
@@ -289,6 +357,9 @@ function VoxelGame() {
         onSwing: () => {
           socketRef.current?.emit('player:swing');
         },
+        onAttackPlayer: (targetSocketId) => {
+          socketRef.current?.emit('player:attack', { targetSocketId });
+        },
       },
       { playerId: identity.playerId, name: identity.name, clanName: '' },
     );
@@ -301,13 +372,20 @@ function VoxelGame() {
     const localProf = loadLocalProfile();
     if (localProf?.clanId) setClanId(localProf.clanId);
     if (localProf?.clanName) setClanName(localProf.clanName);
+    if (localProf?.skin) {
+      const parsed = parseAvatarColors(localProf.skin, identity.playerId);
+      setAvatarColors(parsed);
+      engine.setLocalAvatarColors(parsed);
+    }
     if (localProf?.hasBed && typeof localProf.bedX === 'number' && typeof localProf.bedY === 'number' && typeof localProf.bedZ === 'number') {
       setHomeBed({ hasBed: true, x: localProf.bedX, y: localProf.bedY, z: localProf.bedZ });
       engine.spawnSafelyNear(localProf.bedX, localProf.bedY, localProf.bedZ);
     }
 
     // 2. Connect real Socket.io multiplayer server (Render or local dev)
-    const serverUrl = (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim() || window.location.origin;
+    const serverUrl =
+      (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim() ||
+      (window.location.hostname.includes('github.io') ? DEFAULT_RENDER_URL : window.location.origin);
     const socket = io(serverUrl, {
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 10,
@@ -320,11 +398,12 @@ function VoxelGame() {
         playerId: identity.playerId,
         name: profileRef.current.name,
         clanName: profileRef.current.clanName,
+        skin: profileRef.current.skin,
         initData: identity.initData,
         ...engine.getPlayerPosition(),
         hasBed: Boolean(localProf?.hasBed),
         bedX: localProf?.bedX ?? 0,
-        bedY: localProf?.bedY ?? 7,
+        bedY: localProf?.bedY ?? 23,
         bedZ: localProf?.bedZ ?? 0,
       });
     });
@@ -335,6 +414,8 @@ function VoxelGame() {
         players: RemotePlayerPayload[];
         chat: ChatMsgItem[];
         blocks: Array<{ wx: number; wy: number; wz: number; blockId: number }>;
+        onlineCount?: number;
+        spawnXZ?: { x: number; z: number } | null;
       }) => {
         setChatMessages(data.chat || []);
         for (const b of data.blocks || []) {
@@ -345,7 +426,10 @@ function VoxelGame() {
           engine.upsertRemotePlayer(p);
           remotePosRef.current.set(p.socketId, { socketId: p.socketId, x: p.x, y: p.y + 1.5, z: p.z });
         }
-        setOnlineCount(1 + (data.players?.length || 0));
+        setOnlineCount(data.onlineCount ?? 1 + (data.players?.length || 0));
+        if (!localProf?.hasBed && !homeBedRef.current.hasBed && data.spawnXZ) {
+          engine.spawnSafelyNear(data.spawnXZ.x, 30, data.spawnXZ.z);
+        }
       },
     );
 
@@ -422,6 +506,37 @@ function VoxelGame() {
       ]);
     });
 
+    socket.on(
+      'player:damaged',
+      (d: { hp: number; attackerName: string; dirX: number; dirZ: number }) => {
+        const nextHp = Math.max(0, Math.min(100, d.hp));
+        setHurtFlash(true);
+        if (hurtTimerRef.current !== null) window.clearTimeout(hurtTimerRef.current);
+        hurtTimerRef.current = window.setTimeout(() => setHurtFlash(false), 260);
+        engine.applyKnockback(d.dirX, d.dirZ);
+
+        if (nextHp <= 0) {
+          hpRef.current = 100;
+          setHp(100);
+          const bed = homeBedRef.current;
+          if (bed.hasBed) {
+            engine.spawnSafelyNear(bed.x, bed.y, bed.z);
+          } else {
+            engine.teleportHome();
+          }
+          showToast(tRef.current.respawned);
+        } else {
+          hpRef.current = nextHp;
+          setHp(nextHp);
+          showToast(`${d.attackerName}: ${tRef.current.damagedBy} (${nextHp}/100)`);
+        }
+      },
+    );
+
+    socket.on('player:hit_confirm', (d: { targetName: string; targetHp: number }) => {
+      showToast(`${d.targetName}: ${d.targetHp}/100 HP`);
+    });
+
     // Proximity voice spatial attenuation + house wall occlusion loop (6 Hz)
     const audioTimer = window.setInterval(() => {
       if (!voice.isEnabled()) return;
@@ -460,6 +575,11 @@ function VoxelGame() {
           setNameDraft(identity.fromTelegram ? identity.name : myProf.name || identity.name);
           setClanId(myProf.clanId);
           setClanName(myProf.clanName);
+          if (myProf.skin) {
+            const parsed = parseAvatarColors(myProf.skin, identity.playerId);
+            setAvatarColors(parsed);
+            engine.setLocalAvatarColors(parsed);
+          }
           if (myProf.hasBed) {
             setHomeBed({ hasBed: true, x: myProf.bedX, y: myProf.bedY, z: myProf.bedZ });
             engine.spawnSafelyNear(myProf.bedX, myProf.bedY, myProf.bedZ);
@@ -467,6 +587,7 @@ function VoxelGame() {
           socket.emit('player:meta', {
             name: identity.fromTelegram ? identity.name : myProf.name,
             clanName: myProf.clanName,
+            skin: myProf.skin || profileRef.current.skin,
             hasBed: myProf.hasBed,
             bedX: myProf.bedX,
             bedY: myProf.bedY,
@@ -479,17 +600,17 @@ function VoxelGame() {
             name: identity.name,
             clanId: '',
             clanName: '',
+            skin: profileRef.current.skin,
             hasBed: false,
             bedX: 0,
-            bedY: 7,
+            bedY: 23,
             bedZ: 0,
           });
         }
 
         if (unseen.length > 0) setRaidAlerts(unseen);
-        setSaveStatus('saved');
       } catch {
-        setSaveStatus('local');
+        // Offline / local fallback remains active silently
       }
     })();
 
@@ -497,6 +618,9 @@ function VoxelGame() {
       window.clearInterval(audioTimer);
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (bedTimerRef.current !== null) window.clearInterval(bedTimerRef.current);
+      if (hurtTimerRef.current !== null) window.clearTimeout(hurtTimerRef.current);
+      for (const ft of fruitTimersRef.current) window.clearTimeout(ft);
+      fruitTimersRef.current = [];
       void flushSave();
       voice.dispose();
       socket.disconnect();
@@ -511,8 +635,8 @@ function VoxelGame() {
   }, [activeBlockId]);
 
   useEffect(() => {
-    engineRef.current?.setControlsSuspended(catalogOpen || settingsOpen || clanOpen || chatOpen || editingHud);
-  }, [catalogOpen, settingsOpen, clanOpen, chatOpen, editingHud]);
+    engineRef.current?.setControlsSuspended(inLobby || catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen || editingHud);
+  }, [inLobby, catalogOpen, settingsOpen, clanOpen, chatOpen, outfitOpen, editingHud]);
 
   // 3-Second Bed Save Logic
   const startBedSave = useCallback(() => {
@@ -540,6 +664,7 @@ function VoxelGame() {
           name: profileRef.current.name,
           clanId: profileRef.current.clanId,
           clanName: profileRef.current.clanName,
+          skin: profileRef.current.skin,
           hasBed: true,
           bedX: targetBed.x,
           bedY: targetBed.y,
@@ -547,14 +672,13 @@ function VoxelGame() {
         };
 
         void savePlayerProfile(profile).then(() => {
-          showToast('Yataq yadda saxlanıldı! (3 san)');
+          showToast(tRef.current.bedSaved);
           socketRef.current?.emit('player:meta', {
             hasBed: true,
             bedX: targetBed.x,
             bedY: targetBed.y,
             bedZ: targetBed.z,
           });
-          setSaveStatus('saved');
         });
       }
     }, 60);
@@ -569,16 +693,19 @@ function VoxelGame() {
         setSettingsOpen(false);
         setClanOpen(false);
         setChatOpen(false);
+        setOutfitOpen(false);
         setEditingHud(false);
         return;
       }
       if (typing) return;
 
+      if (inLobby) return;
       if (e.code === 'KeyE' && !e.repeat) {
         e.preventDefault();
         setSettingsOpen(false);
         setClanOpen(false);
         setChatOpen(false);
+        setOutfitOpen(false);
         setCatalogOpen((v) => !v);
         return;
       }
@@ -587,6 +714,7 @@ function VoxelGame() {
         setCatalogOpen(false);
         setSettingsOpen(false);
         setClanOpen(false);
+        setOutfitOpen(false);
         setChatOpen((v) => !v);
         return;
       }
@@ -594,7 +722,7 @@ function VoxelGame() {
         startBedSave();
         return;
       }
-      if (catalogOpen || settingsOpen || clanOpen || chatOpen || editingHud) return;
+      if (catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen || editingHud) return;
       if (e.code.startsWith('Digit')) {
         const num = Number(e.code.slice(5));
         if (num >= 1 && num <= 9) {
@@ -607,7 +735,7 @@ function VoxelGame() {
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (catalogOpen || settingsOpen || clanOpen || chatOpen || editingHud) return;
+      if (catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen || editingHud) return;
       const dir = e.deltaY > 0 ? 1 : -1;
       setActiveSlot((prev) => {
         const next = (prev + dir + 9) % 9;
@@ -623,7 +751,7 @@ function VoxelGame() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [catalogOpen, settingsOpen, clanOpen, chatOpen, editingHud, hotbar, showToast, stats.lookingAtBed, startBedSave]);
+  }, [inLobby, catalogOpen, settingsOpen, clanOpen, chatOpen, outfitOpen, editingHud, hotbar, showToast, stats.lookingAtBed, startBedSave]);
 
   const handleToggleMic = async () => {
     const voice = voiceRef.current;
@@ -631,12 +759,12 @@ function VoxelGame() {
     const isNowActive = await voice.toggleMic();
     setMicOn(isNowActive);
     if (isNowActive) {
-      showToast('Mikrofon: Açıq (yaxın səs)');
+      showToast(tRef.current.micOn);
       remotePosRef.current.forEach((_v, sid) => {
         void voice.connectToPeer(sid);
       });
     } else {
-      showToast('Mikrofon: Bağlı');
+      showToast(tRef.current.micOff);
     }
   };
 
@@ -649,6 +777,7 @@ function VoxelGame() {
       name: playerName,
       clanId: created.clanId,
       clanName: created.name,
+      skin: profileRef.current.skin,
       hasBed: homeBed.hasBed,
       bedX: homeBed.x,
       bedY: homeBed.y,
@@ -671,6 +800,7 @@ function VoxelGame() {
       name: playerName,
       clanId: clan.clanId,
       clanName: clan.name,
+      skin: profileRef.current.skin,
       hasBed: homeBed.hasBed,
       bedX: homeBed.x,
       bedY: homeBed.y,
@@ -691,6 +821,7 @@ function VoxelGame() {
       name: playerName,
       clanId: '',
       clanName: '',
+      skin: profileRef.current.skin,
       hasBed: homeBed.hasBed,
       bedX: homeBed.x,
       bedY: homeBed.y,
@@ -710,6 +841,7 @@ function VoxelGame() {
       name: clean,
       clanId,
       clanName,
+      skin: profileRef.current.skin,
       hasBed: homeBed.hasBed,
       bedX: homeBed.x,
       bedY: homeBed.y,
@@ -725,23 +857,39 @@ function VoxelGame() {
     if (persisted.length > 0) await markRaidsSeen(persisted);
   };
 
-  const handleCycleTime = () => {
-    const next: TimeOfDay = timeOfDay === 'day' ? 'dusk' : timeOfDay === 'dusk' ? 'night' : 'day';
-    setTimeOfDay(next);
-    engineRef.current?.applyTimeOfDay(next);
-    showToast(next === 'day' ? 'Gündüz' : next === 'dusk' ? 'Axşamüstü' : 'Gecə');
-  };
-
-  const handleToggleFly = () => {
-    const flying = engineRef.current?.toggleFly() ?? false;
-    setStats((s) => ({ ...s, flying }));
-    showToast(flying ? 'Uçuş: Açıq' : 'Uçuş: Bağlı');
+  const handleSaveOutfit = async () => {
+    const skinStr = serializeAvatarColors(avatarColors);
+    setOutfitOpen(false);
+    await savePlayerProfile({
+      playerId: identity.playerId,
+      name: playerName,
+      clanId,
+      clanName,
+      skin: skinStr,
+      hasBed: homeBed.hasBed,
+      bedX: homeBed.x,
+      bedY: homeBed.y,
+      bedZ: homeBed.z,
+    });
+    socketRef.current?.emit('player:meta', { skin: skinStr });
+    showToast(tRef.current.outfitSaved);
   };
 
   const handleToggleThirdPerson = () => {
     const tp = engineRef.current?.toggleThirdPerson() ?? false;
     setStats((s) => ({ ...s, thirdPerson: tp }));
-    showToast(tp ? '3-cü Şəxs (Öz xarakterin)' : '1-ci Şəxs');
+    showToast(tp ? tRef.current.thirdPersonOn : tRef.current.firstPersonOn);
+  };
+
+  const handleEnterWorld = () => {
+    initTelegramFullscreen();
+    tryLockLandscape();
+    setInLobby(false);
+    window.setTimeout(() => {
+      if (!window.matchMedia('(pointer: coarse)').matches) {
+        engineRef.current?.requestPointerLock();
+      }
+    }, 60);
   };
 
   const handlePickFromCatalog = (blockId: BlockId) => {
@@ -760,24 +908,79 @@ function VoxelGame() {
     return PLACEABLE_BLOCKS.filter((b) => b.category === catalogTab);
   }, [catalogTab]);
 
-  const timeIcon =
-    timeOfDay === 'day' ? (
-      <Sun className="h-4 w-4 text-yellow-300" />
-    ) : timeOfDay === 'dusk' ? (
-      <Sunset className="h-4 w-4 text-orange-300" />
-    ) : (
-      <Moon className="h-4 w-4 text-sky-300" />
-    );
-
-  const anyModal = catalogOpen || settingsOpen || clanOpen || chatOpen;
+  const anyModal = catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen;
 
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-[#1a222d]">
       {/* Isolated WebGL canvas mount */}
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
+      {/* Red vignette flash when hit by another player's axe */}
+      {hurtFlash && (
+        <div
+          className="pointer-events-none fixed inset-0 z-30 transition-opacity duration-200"
+          style={{ boxShadow: 'inset 0 0 90px rgba(239,68,68,0.75)' }}
+        />
+      )}
+
+      {/* Fullscreen Lobby Screen */}
+      {inLobby && (
+        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-gradient-to-b from-slate-950/65 via-slate-900/50 to-slate-950/80 p-5 text-white">
+          <div className="mc-panel w-full max-w-sm rounded-2xl border border-white/20 p-6 flex flex-col items-center gap-5 text-center shadow-2xl">
+            <div className="space-y-1.5">
+              <h1 className="font-pixel text-2xl sm:text-3xl tracking-wider text-yellow-300 drop-shadow-[0_3px_0_rgba(0,0,0,0.8)]">
+                CRAFTWORLD
+              </h1>
+              <p className="text-xs text-white/75">{t.playSubtitle}</p>
+            </div>
+
+            <div className="w-full rounded-xl bg-black/35 border border-white/15 px-3 py-2 flex items-center justify-between text-xs">
+              <span className="truncate font-semibold text-white">
+                {clanName && <span className="text-red-400 mr-1.5">[{clanName.toUpperCase()}]</span>}
+                {playerName}
+              </span>
+              <span className="flex items-center gap-1 text-sky-300 font-mono-hud shrink-0 ml-2">
+                <Users className="h-3.5 w-3.5" /> {onlineCount}
+              </span>
+            </div>
+
+            {/* 4-Language Selector Pills */}
+            <div className="flex items-center gap-1.5 w-full">
+              {LANG_OPTIONS.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => handleChangeLang(code)}
+                  className={`flex-1 rounded-lg py-1.5 text-xs font-bold border cursor-pointer transition-colors ${
+                    lang === code
+                      ? 'bg-yellow-400 text-slate-950 border-yellow-300'
+                      : 'bg-white/10 text-white/80 border-white/15 hover:bg-white/20'
+                  }`}
+                >
+                  {LANG_LABELS[code]}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleEnterWorld}
+              className="w-full flex items-center justify-center gap-2 rounded-xl border-2 border-emerald-200/80 bg-gradient-to-b from-emerald-500 to-emerald-700 hover:from-emerald-400 hover:to-emerald-600 py-3.5 text-sm font-bold tracking-wide text-white shadow-xl active:scale-[0.98] transition-transform cursor-pointer"
+            >
+              <Play className="h-5 w-5 fill-current" />
+              {t.joinWorld}
+            </button>
+
+            <div className="sm:hidden flex items-center gap-1.5 text-[11px] text-white/65">
+              <RotateCw className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+              <span>{t.rotateHint}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Centered crisp Minecraft crosshair */}
-      {!anyModal && !editingHud && (
+      {!inLobby && !anyModal && !editingHud && (
         <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
           <div className="relative h-5 w-5 opacity-90">
             <span className="absolute left-1/2 top-0 h-full w-[2px] -translate-x-1/2 bg-white shadow-[0_0_2px_rgba(0,0,0,0.85)]" />
@@ -786,202 +989,221 @@ function VoxelGame() {
         </div>
       )}
 
-      {/* Top-Left Compact Status Strip */}
-      <div className="pointer-events-none fixed left-3 top-3 z-20 flex flex-col gap-1.5">
-        <div className="mc-panel flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[11px] font-mono-hud text-white/95">
-          <span className={stats.fps >= 50 ? 'text-emerald-300 font-semibold' : stats.fps >= 30 ? 'text-yellow-300 font-semibold' : 'text-red-300 font-semibold'}>
-            {stats.fps} FPS
-          </span>
-          <span className="text-white/35">|</span>
-          <span title="Görünən sahələr">{stats.visibleChunks}/{stats.totalChunks}</span>
-          <span className="text-white/35">|</span>
-          <span className="flex items-center gap-1 text-sky-300">
-            <Users className="h-3 w-3" /> {onlineCount}
-          </span>
-        </div>
-
-        <div className="mc-panel flex items-center gap-1.5 self-start rounded-lg px-2.5 py-1 text-[11px] font-medium">
-          {saveStatus === 'saved' ? (
-            <Cloud className="h-3.5 w-3.5 text-emerald-300" />
-          ) : (
-            <CloudOff className="h-3.5 w-3.5 text-amber-300" />
-          )}
-          <span className="text-white/85">
-            {saveStatus === 'saving' ? 'Qeyd edilir...' : saveStatus === 'saved' ? 'Firebase: Aktiv' : 'Lokal'}
-          </span>
-          {clanName && <span className="ml-1 text-red-400 font-bold">[{clanName.toUpperCase()}]</span>}
-        </div>
-      </div>
-
-      {/* Top-Right Compact Action Icons */}
-      <div className="fixed right-3 top-3 z-20 flex flex-wrap justify-end items-center gap-1.5 max-w-[65vw]">
-        <button
-          type="button"
-          onClick={() => {
-            setSettingsOpen(false);
-            setClanOpen(false);
-            setChatOpen(false);
-            setCatalogOpen((v) => !v);
-          }}
-          title="Bloklar və İşıqlar (E)"
-          className="mc-btn flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-white cursor-pointer"
-        >
-          <Grid2x2 className="h-4 w-4 text-yellow-300" />
-          <span className="hidden md:inline">Bloklar</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setCatalogOpen(false);
-            setSettingsOpen(false);
-            setChatOpen(false);
-            setClanOpen((v) => !v);
-            void loadAllClans().then(setClans).catch(() => {});
-          }}
-          title="Klanlar"
-          className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-red-400 cursor-pointer"
-        >
-          <Shield className="h-4 w-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setCatalogOpen(false);
-            setSettingsOpen(false);
-            setClanOpen(false);
-            setChatOpen((v) => !v);
-          }}
-          title="Çat (T)"
-          className="mc-btn relative flex h-9 w-9 items-center justify-center rounded-lg text-sky-300 cursor-pointer"
-        >
-          <MessageSquare className="h-4 w-4" />
-          {unreadChat > 0 && (
-            <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 text-[9px] font-bold text-white leading-tight">
-              {unreadChat > 9 ? '9+' : unreadChat}
+      {/* Top-Left Compact Status Strip (NO Firebase / telemetry label) */}
+      {!inLobby && (
+        <div className="pointer-events-none fixed left-3 top-3 z-20 flex flex-col gap-1.5">
+          <div className="mc-panel flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[11px] font-mono-hud text-white/95">
+            <span className={stats.fps >= 50 ? 'text-emerald-300 font-semibold' : stats.fps >= 30 ? 'text-yellow-300 font-semibold' : 'text-red-300 font-semibold'}>
+              {stats.fps} FPS
             </span>
+            <span className="text-white/35">|</span>
+            <span>{stats.visibleChunks}/{stats.totalChunks}</span>
+            <span className="text-white/35">|</span>
+            <span className="flex items-center gap-1 text-sky-300">
+              <Users className="h-3 w-3" /> {onlineCount}
+            </span>
+          </div>
+
+          {clanName && (
+            <div className="mc-panel self-start rounded-lg px-2.5 py-1 text-[11px] font-bold text-red-400">
+              [{clanName.toUpperCase()}]
+            </div>
           )}
-        </button>
+        </div>
+      )}
 
-        <button
-          type="button"
-          onClick={() => void handleToggleMic()}
-          title="Yaxın Səs (divar arxasında boğulur)"
-          className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-            micOn ? 'border-emerald-400 text-emerald-300' : 'text-white/75'
-          }`}
-        >
-          {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-        </button>
+      {/* Top-Right Compact Action Icons (NO manual theme/day-night toggle) */}
+      {!inLobby && (
+        <div className="fixed right-3 top-3 z-20 flex flex-wrap justify-end items-center gap-1.5 max-w-[65vw]">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false);
+              setClanOpen(false);
+              setChatOpen(false);
+              setCatalogOpen((v) => !v);
+            }}
+            title={`${t.blocks} (E)`}
+            className="mc-btn flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-white cursor-pointer"
+          >
+            <Grid2x2 className="h-4 w-4 text-yellow-300" />
+            <span className="hidden md:inline">{t.blocks}</span>
+          </button>
 
-        <button type="button" onClick={handleCycleTime} title="Gündüz / Axşam / Gecə" className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer">
-          {timeIcon}
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCatalogOpen(false);
+              setSettingsOpen(false);
+              setChatOpen(false);
+              setClanOpen((v) => !v);
+              void loadAllClans().then(setClans).catch(() => {});
+            }}
+            title={t.clans}
+            className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-red-400 cursor-pointer"
+          >
+            <Shield className="h-4 w-4" />
+          </button>
 
-        <button
-          type="button"
-          onClick={handleToggleThirdPerson}
-          title="Öz Xarakterinə Bax (V)"
-          className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-            stats.thirdPerson ? 'border-yellow-400 text-yellow-300' : 'text-white/80'
-          }`}
-        >
-          <UserIcon className="h-4 w-4" />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCatalogOpen(false);
+              setSettingsOpen(false);
+              setClanOpen(false);
+              setChatOpen((v) => !v);
+            }}
+            title={`${t.chat} (T)`}
+            className="mc-btn relative flex h-9 w-9 items-center justify-center rounded-lg text-sky-300 cursor-pointer"
+          >
+            <MessageSquare className="h-4 w-4" />
+            {unreadChat > 0 && (
+              <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 text-[9px] font-bold text-white leading-tight">
+                {unreadChat > 9 ? '9+' : unreadChat}
+              </span>
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={handleToggleFly}
-          title="Uçuş (F)"
-          className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-            stats.flying ? 'border-yellow-400 text-yellow-300' : 'text-white/80'
-          }`}
-        >
-          <Feather className="h-4 w-4" />
-        </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleMic()}
+            title={micOn ? t.micOn : t.micOff}
+            className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
+              micOn ? 'border-emerald-400 text-emerald-300' : 'text-white/75'
+            }`}
+          >
+            {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+          </button>
 
-        <button type="button" onClick={requestBrowserFullscreen} title="Tam Ekran" className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-white/85 cursor-pointer">
-          <Maximize2 className="h-4 w-4" />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCatalogOpen(false);
+              setSettingsOpen(false);
+              setClanOpen(false);
+              setChatOpen(false);
+              setOutfitOpen((v) => !v);
+            }}
+            title={t.outfit}
+            className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
+              outfitOpen ? 'border-yellow-400 text-yellow-300' : 'text-pink-300'
+            }`}
+          >
+            <Palette className="h-4 w-4" />
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setCatalogOpen(false);
-            setClanOpen(false);
-            setChatOpen(false);
-            setSettingsOpen((v) => !v);
-          }}
-          title="Tənzimləmələr &amp; Düymələr"
-          className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-white/90 cursor-pointer"
-        >
-          <Settings className="h-4 w-4" />
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={handleToggleThirdPerson}
+            title={`${t.thirdPersonOn} / ${t.firstPersonOn}`}
+            className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
+              stats.thirdPerson ? 'border-yellow-400 text-yellow-300' : 'text-white/80'
+            }`}
+          >
+            <UserIcon className="h-4 w-4" />
+          </button>
+
+          <button type="button" onClick={requestBrowserFullscreen} title="Fullscreen" className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-white/85 cursor-pointer">
+            <Maximize2 className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCatalogOpen(false);
+              setClanOpen(false);
+              setChatOpen(false);
+              setSettingsOpen((v) => !v);
+            }}
+            title={t.settings}
+            className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-white/90 cursor-pointer"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* HUD Editor Top Banner */}
-      {editingHud && (
+      {!inLobby && editingHud && (
         <div className="fixed left-1/2 top-16 z-30 -translate-x-1/2 mc-panel rounded-xl px-4 py-2.5 flex items-center gap-3">
           <span className="text-xs font-semibold text-yellow-300 flex items-center gap-1.5">
-            <Move className="h-4 w-4" /> Düymələri sürüşdürərək yerini dəyiş
+            <Move className="h-4 w-4" /> {t.dragHint}
           </span>
           <button
             type="button"
             onClick={() => updatePrefs(DEFAULT_HUD_PREFS)}
             className="mc-btn rounded-lg px-2.5 py-1 text-xs text-white/85 cursor-pointer flex items-center gap-1"
           >
-            <RotateCcw className="h-3 w-3" /> Sıfırla
+            <RotateCcw className="h-3 w-3" /> {t.reset}
           </button>
           <button
             type="button"
             onClick={() => setEditingHud(false)}
             className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 text-xs font-bold text-white cursor-pointer"
           >
-            Bitir
+            {t.done}
           </button>
         </div>
       )}
 
-      {/* Bed 3-Second Save Button / Toast above Hotbar */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-[78px] z-20 flex flex-col items-center gap-2">
-        {bedSavingPct !== null && (
-          <div className="mc-panel w-56 rounded-xl p-2.5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-semibold text-white">
-              <span className="flex items-center gap-1.5">
-                <BedDouble className="h-4 w-4 text-red-400" /> Yataq qeyd edilir...
-              </span>
-              <span className="font-mono-hud text-yellow-300">{bedSavingPct}%</span>
+      {/* Bed 3-Second Save Button / Toast / 100 HP Bar above Hotbar */}
+      {!inLobby && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[74px] z-20 flex flex-col items-center gap-1.5">
+          {bedSavingPct !== null && (
+            <div className="mc-panel w-56 rounded-xl p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-white">
+                <span className="flex items-center gap-1.5">
+                  <BedDouble className="h-4 w-4 text-red-400" /> {t.savingBed}
+                </span>
+                <span className="font-mono-hud text-yellow-300">{bedSavingPct}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-white/15">
+                <div className="h-full bg-emerald-400 transition-all duration-75" style={{ width: `${bedSavingPct}%` }} />
+              </div>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-white/15">
-              <div className="h-full bg-emerald-400 transition-all duration-75" style={{ width: `${bedSavingPct}%` }} />
+          )}
+
+          {stats.lookingAtBed && bedSavingPct === null && !anyModal && !editingHud && (
+            <button
+              type="button"
+              onClick={startBedSave}
+              className="pointer-events-auto flex items-center gap-2 rounded-xl border-2 border-red-300/80 bg-red-600/90 hover:bg-red-500 px-4 py-2 text-xs font-bold text-white shadow-xl cursor-pointer"
+            >
+              <BedDouble className="h-4 w-4" /> {t.saveBed} [B]
+            </button>
+          )}
+
+          {toast && <div className="mc-panel rounded-md px-3 py-1 text-xs font-semibold text-white">{toast}</div>}
+
+          {/* 100 HP Bar */}
+          <div className="flex items-center gap-1.5 rounded-full bg-black/65 border border-white/15 px-2.5 py-0.5">
+            <Heart className="h-3.5 w-3.5 text-red-500 fill-red-500 shrink-0" />
+            <div className="w-28 sm:w-36 h-2 rounded-full bg-white/15 overflow-hidden">
+              <div
+                className="h-full transition-all duration-150 rounded-full"
+                style={{
+                  width: `${hp}%`,
+                  background: hp > 50 ? '#22c55e' : hp > 25 ? '#eab308' : '#ef4444',
+                }}
+              />
             </div>
+            <span className="font-mono-hud text-[10px] font-bold text-white/95 w-10 text-right">{hp}/100</span>
           </div>
-        )}
-
-        {stats.lookingAtBed && bedSavingPct === null && !anyModal && !editingHud && (
-          <button
-            type="button"
-            onClick={startBedSave}
-            className="pointer-events-auto flex items-center gap-2 rounded-xl border-2 border-red-300/80 bg-red-600/90 hover:bg-red-500 px-4 py-2 text-xs font-bold text-white shadow-xl cursor-pointer"
-          >
-            <BedDouble className="h-4 w-4" /> Yataqda Save Et (3 san) [B]
-          </button>
-        )}
-
-        {toast && <div className="mc-panel rounded-md px-3 py-1 text-xs font-semibold text-white">{toast}</div>}
-      </div>
+        </div>
+      )}
 
       {/* Customizable Mobile Controls (Always active on touch & in Edit mode) */}
-      {!anyModal && (
+      {!inLobby && !anyModal && (
         <div className={editingHud ? 'block' : 'block sm:hidden'}>
           <TouchPad
             prefs={hudPrefs}
             editing={editingHud}
-            flying={stats.flying}
+            breakLabel={t.breakLabel}
+            placeLabel={t.placeLabel}
+            jumpLabel={t.jumpLabel}
             onUpdatePrefs={updatePrefs}
             onMove={(x, z) => engineRef.current?.setMobileMove(x, z)}
-            onVertical={(up, down) => engineRef.current?.setMobileVertical(up, down)}
+            onJump={(active) => engineRef.current?.setMobileJump(active)}
             onBreak={() => engineRef.current?.breakTarget()}
             onPlace={() => engineRef.current?.placeTarget()}
           />
@@ -989,44 +1211,46 @@ function VoxelGame() {
       )}
 
       {/* Classic 9-Slot Hotbar */}
-      <div className="fixed inset-x-0 bottom-3 z-20 flex justify-center px-2">
-        <div className="flex items-center gap-1 rounded-xl bg-black/60 p-1 border border-white/15">
-          {hotbar.map((blockId, idx) => {
-            const def = BLOCKS[blockId];
-            const isSelected = idx === activeSlot;
-            return (
-              <button
-                key={`${idx}-${blockId}`}
-                type="button"
-                onClick={() => {
-                  setActiveSlot(idx);
-                  if (def) showToast(def.name);
-                }}
-                title={def?.name}
-                className={`relative flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-md transition-transform cursor-pointer ${
-                  isSelected ? 'mc-slot-active scale-105' : 'mc-slot hover:border-white/40'
-                }`}
-              >
-                <img
-                  src={atlas.icons[blockId]}
-                  alt={def?.name ?? ''}
-                  className="h-8 w-8 sm:h-9 sm:w-9 pixelated pointer-events-none"
-                  draggable={false}
-                />
-                <span className="absolute left-1 top-0.5 text-[9px] font-mono-hud text-white/60">{idx + 1}</span>
-              </button>
-            );
-          })}
+      {!inLobby && (
+        <div className="fixed inset-x-0 bottom-3 z-20 flex justify-center px-2">
+          <div className="flex items-center gap-1 rounded-xl bg-black/60 p-1 border border-white/15">
+            {hotbar.map((blockId, idx) => {
+              const def = BLOCKS[blockId];
+              const isSelected = idx === activeSlot;
+              return (
+                <button
+                  key={`${idx}-${blockId}`}
+                  type="button"
+                  onClick={() => {
+                    setActiveSlot(idx);
+                    if (def) showToast(def.name);
+                  }}
+                  title={def?.name}
+                  className={`relative flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-md transition-transform cursor-pointer ${
+                    isSelected ? 'mc-slot-active scale-105' : 'mc-slot hover:border-white/40'
+                  }`}
+                >
+                  <img
+                    src={atlas.icons[blockId]}
+                    alt={def?.name ?? ''}
+                    className="h-8 w-8 sm:h-9 sm:w-9 pixelated pointer-events-none"
+                    draggable={false}
+                  />
+                  <span className="absolute left-1 top-0.5 text-[9px] font-mono-hud text-white/60">{idx + 1}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Raid / House Destruction Attribution Modal */}
-      {raidAlerts.length > 0 && (
+      {raidAlerts.length > 0 && !inLobby && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
           <div className="mc-panel w-full max-w-md rounded-xl border-red-400/60 p-5 space-y-4 text-white">
             <div className="flex items-center gap-2 text-red-400">
               <AlertTriangle className="h-6 w-6" />
-              <h2 className="font-pixel text-sm">EV / YATAQ HÜCUMU!</h2>
+              <h2 className="font-pixel text-sm">{t.raidTitle}</h2>
             </div>
             <div className="space-y-2 max-h-52 overflow-y-auto">
               {raidAlerts.map((a) => (
@@ -1035,7 +1259,7 @@ function VoxelGame() {
                     <span className="font-bold text-red-400 mr-1">[{a.attackerClan.toUpperCase()}]</span>
                   )}
                   <span className="font-bold text-white">{a.attackerName}</span>{' '}
-                  {a.kind === 'bed_destroyed' ? 'yatağını dağıtdı!' : `evinin bloklarına zərər verdi (${a.count}).`}
+                  {a.kind === 'bed_destroyed' ? t.raidBed : `${t.raidHouse} (${a.count}).`}
                 </div>
               ))}
             </div>
@@ -1044,7 +1268,7 @@ function VoxelGame() {
               onClick={() => void handleDismissRaids()}
               className="w-full rounded-lg bg-red-600 hover:bg-red-500 py-2.5 text-xs font-bold text-white cursor-pointer"
             >
-              Başa Düşdüm
+              {t.understood}
             </button>
           </div>
         </div>
@@ -1056,9 +1280,9 @@ function VoxelGame() {
           <div className="mc-panel w-full max-w-2xl rounded-xl p-4 sm:p-5 text-white" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/15">
               <div>
-                <h2 className="font-pixel text-sm sm:text-base text-yellow-300">BLOKLAR &amp; İŞIQLAR</h2>
+                <h2 className="font-pixel text-sm sm:text-base text-yellow-300">{t.blocks.toUpperCase()} &amp; {t.lights.toUpperCase()}</h2>
                 <p className="text-xs text-white/65 mt-0.5">
-                  Pulsuz və sonsuz — aktiv xana: <span className="text-white font-semibold">{activeSlot + 1} ({activeBlock?.name})</span>
+                  {t.freeInfinite} — {t.activeSlot}: <span className="text-white font-semibold">{activeSlot + 1} ({activeBlock?.name})</span>
                 </p>
               </div>
               <button type="button" onClick={() => setCatalogOpen(false)} className="mc-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer">
@@ -1068,9 +1292,9 @@ function VoxelGame() {
 
             <div className="flex gap-2 py-3">
               {([
-                ['all', 'Hamısı'],
-                ['blocks', 'Ev Blokları & Yataq'],
-                ['lights', 'İşıq Əşyaları'],
+                ['all', t.all],
+                ['blocks', t.houseBlocks],
+                ['lights', t.lights],
               ] as Array<[CatalogTab, string]>).map(([id, label]) => (
                 <button
                   key={id}
@@ -1130,21 +1354,55 @@ function VoxelGame() {
         />
       )}
 
+      {/* Live Outfit / Clothing Color Customizer */}
+      {outfitOpen && (
+        <OutfitModal
+          colors={avatarColors}
+          playerName={playerName}
+          clanName={clanName}
+          onChange={setAvatarColors}
+          onSaveAndClose={() => void handleSaveOutfit()}
+        />
+      )}
+
       {/* Settings & Customizable Controls Modal */}
       {settingsOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-4" onClick={() => setSettingsOpen(false)}>
           <div className="mc-panel w-full max-w-sm rounded-xl p-5 space-y-4 text-white max-h-[88vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-white/15 pb-3">
-              <h2 className="font-pixel text-sm text-yellow-300">TƏNZİMLƏMƏLƏR</h2>
+              <h2 className="font-pixel text-sm text-yellow-300">{t.settings.toUpperCase()}</h2>
               <button type="button" onClick={() => setSettingsOpen(false)} className="mc-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
+            {/* Language Selector */}
+            <div className="space-y-1.5">
+              <span className="text-xs text-white/75 font-medium flex items-center gap-1.5">
+                <Globe className="h-3.5 w-3.5 text-sky-300" /> {t.language}
+              </span>
+              <div className="grid grid-cols-4 gap-1.5">
+                {LANG_OPTIONS.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => handleChangeLang(code)}
+                    className={`rounded-lg py-1.5 text-xs font-bold border cursor-pointer ${
+                      lang === code
+                        ? 'bg-yellow-400/20 border-yellow-400 text-yellow-300'
+                        : 'bg-white/5 border-white/15 text-white/75 hover:bg-white/10'
+                    }`}
+                  >
+                    {LANG_LABELS[code]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Player Name (auto from Telegram, editable in browser) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-white/75">Oyunçu Adı</span>
+                <span className="text-white/75">{t.playerName}</span>
                 <span className="font-mono-hud text-[10px] text-white/45">ID: {identity.playerId}</span>
               </div>
               {identity.fromTelegram ? (
@@ -1161,7 +1419,7 @@ function VoxelGame() {
                     className="flex-1 rounded-lg bg-black/40 border border-white/20 px-2.5 py-1.5 text-xs text-white outline-none focus:border-yellow-400"
                   />
                   <button type="button" onClick={() => void handleSaveName()} className="mc-btn px-3 py-1.5 rounded-lg text-xs font-semibold text-yellow-300 cursor-pointer">
-                    Yadda saxla
+                    {t.save}
                   </button>
                 </div>
               )}
@@ -1169,11 +1427,11 @@ function VoxelGame() {
 
             {/* Control Mode: Joystick vs Buttons */}
             <div className="space-y-1.5">
-              <span className="text-xs text-white/75 font-medium">Hərəkət Növü</span>
+              <span className="text-xs text-white/75 font-medium">{t.controlMode}</span>
               <div className="grid grid-cols-2 gap-2">
                 {([
-                  ['joystick', 'Joystick'],
-                  ['buttons', 'Ox Düymələri'],
+                  ['joystick', t.joystick],
+                  ['buttons', t.buttons],
                 ] as const).map(([mode, label]) => (
                   <button
                     key={mode}
@@ -1194,7 +1452,7 @@ function VoxelGame() {
             {/* Sensitivity */}
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-white/75">Baxış Həssaslığı</span>
+                <span className="text-white/75">{t.sensitivity}</span>
                 <span className="font-mono-hud text-yellow-300">{hudPrefs.sensitivity.toFixed(1)}×</span>
               </div>
               <input
@@ -1211,7 +1469,7 @@ function VoxelGame() {
             {/* Button & Joystick Size */}
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-white/75">Düymə Ölçüsü</span>
+                <span className="text-white/75">{t.buttonSize}</span>
                 <span className="font-mono-hud text-yellow-300">{Math.round(hudPrefs.buttonScale * 100)}%</span>
               </div>
               <input
@@ -1227,7 +1485,7 @@ function VoxelGame() {
 
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-white/75">Joystick Ölçüsü</span>
+                <span className="text-white/75">{t.joystickSize}</span>
                 <span className="font-mono-hud text-yellow-300">{Math.round(hudPrefs.padScale * 100)}%</span>
               </div>
               <input
@@ -1243,7 +1501,7 @@ function VoxelGame() {
 
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-white/75">Düymə Şəffaflığı</span>
+                <span className="text-white/75">{t.opacity}</span>
                 <span className="font-mono-hud text-yellow-300">{Math.round(hudPrefs.opacity * 100)}%</span>
               </div>
               <input
@@ -1260,8 +1518,8 @@ function VoxelGame() {
             {/* Render distance */}
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-white/75">Görünüş Məsafəsi (FPS)</span>
-                <span className="font-mono-hud text-yellow-300">{renderDistance} sahə</span>
+                <span className="text-white/75">{t.renderDistance}</span>
+                <span className="font-mono-hud text-yellow-300">{renderDistance}</span>
               </div>
               <input
                 type="range"
@@ -1287,7 +1545,7 @@ function VoxelGame() {
                 }}
                 className="w-full flex items-center justify-center gap-2 rounded-lg bg-yellow-400/90 hover:bg-yellow-300 py-2 text-xs font-bold text-black cursor-pointer"
               >
-                <Move className="h-4 w-4" /> Düymələrin Yerini Dəyiş (HUD Editor)
+                <Move className="h-4 w-4" /> {t.editHud}
               </button>
 
               <button
@@ -1295,17 +1553,17 @@ function VoxelGame() {
                 onClick={() => {
                   if (homeBed.hasBed) {
                     engineRef.current?.spawnSafelyNear(homeBed.x, homeBed.y, homeBed.z);
-                    showToast('Yatağa qayıtdın');
+                    showToast(t.returnBed);
                   } else {
                     engineRef.current?.teleportHome();
-                    showToast('Başlanğıca qayıtdın');
+                    showToast(t.returnHome);
                   }
                   setSettingsOpen(false);
                 }}
                 className="mc-btn flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold text-white cursor-pointer"
               >
                 <Home className="h-4 w-4 text-sky-300" />
-                {homeBed.hasBed ? 'Yatağıma Qayıt' : 'Başlanğıca Qayıt'}
+                {homeBed.hasBed ? t.returnBed : t.returnHome}
               </button>
             </div>
           </div>

@@ -3,11 +3,12 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { BLOCK_ID, BLOCKS, isOpaqueBlock, isSolidBlock, type BlockId } from './blocks';
 import { getAtlasBundle } from './atlas';
 import { buildChunkGeometry } from './mesher';
-import { MinecraftAvatar } from './avatar';
+import { MinecraftAvatar, parseAvatarColors, type AvatarColors } from './avatar';
 import {
   CHUNK_HEIGHT,
   CHUNK_SIZE,
   chunkKey,
+  getTerrainHeight,
   GROUND_Y,
   MAX_CHUNK,
   MIN_CHUNK,
@@ -29,7 +30,6 @@ export interface EngineStats {
   px: number;
   py: number;
   pz: number;
-  flying: boolean;
   thirdPerson: boolean;
   pointerLocked: boolean;
   blockCount: number;
@@ -41,6 +41,7 @@ export interface RemotePlayerPayload {
   playerId: string;
   name: string;
   clanName: string;
+  skin?: string;
   x: number;
   y: number;
   z: number;
@@ -61,6 +62,7 @@ export interface EngineCallbacks {
   onPointerLockChange: (locked: boolean) => void;
   onPlayerMove?: (x: number, y: number, z: number, yaw: number, pitch: number, moving: boolean) => void;
   onSwing?: () => void;
+  onAttackPlayer?: (targetSocketId: string, targetPlayerId: string, targetName: string) => void;
 }
 
 interface ChunkRenderEntry {
@@ -104,10 +106,11 @@ const EYE_OFFSET = 1.56;
 const GRAVITY = 26;
 const JUMP_VEL = 9.0;
 const WALK_SPEED = 6.2;
-const SPRINT_SPEED = 9.6;
-const FLY_SPEED = 14.0;
+const SPRINT_SPEED = 9.2;
 const REACH_DISTANCE = 7.5;
 const CHUNK_CULL_PAD = 14;
+const MAX_VISIBLE_AVATARS = 24;
+const AVATAR_RENDER_DIST_SQ = 56 * 56;
 
 function detectSoftwareWebGL(renderer: THREE.WebGLRenderer): boolean {
   try {
@@ -177,15 +180,13 @@ export class VoxelEngine {
   }> = [];
   private readonly particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
 
-  // Player state
-  private pos = new THREE.Vector3(0.5, GROUND_Y + 1.01, 6.5);
+  // Player state (grounded survival only — NO fly mode!)
+  private pos = new THREE.Vector3(0.5, getTerrainHeight(0, 6) + 1.05, 6.5);
   private vel = new THREE.Vector3();
   private yaw = 0;
   private pitch = -0.14;
   private grounded = true;
-  private flying = false;
   private movingNow = false;
-  private lastSpaceTap = 0;
 
   // Controls
   private selectedBlock: BlockId = BLOCK_ID.OAK_PLANKS;
@@ -196,8 +197,7 @@ export class VoxelEngine {
   private controlsSuspended = false;
   private readonly keys = new Set<string>();
   private mobileMove = { x: 0, z: 0 };
-  private mobileUp = false;
-  private mobileDown = false;
+  private mobileJump = false;
   private currentTarget: RaycastHit | null = null;
 
   // Loop & stats
@@ -241,7 +241,7 @@ export class VoxelEngine {
       stencil: false,
     });
     this.isSoftwareGl = detectSoftwareWebGL(this.renderer);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -316,12 +316,23 @@ export class VoxelEngine {
     this.localAvatar.root.visible = false;
     this.scene.add(this.localAvatar.root);
 
-    // First-person held block preview (attached to camera)
-    const hbGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
-    const hbMat = new THREE.MeshLambertMaterial({ color: BLOCKS[this.selectedBlock]?.color ?? 0xb78e58 });
+    // First-person 3D Minecraft Axe held in right hand (everyone carries an axe!)
+    const hbGeo = new THREE.BoxGeometry(0.06, 0.56, 0.06);
+    const hbMat = new THREE.MeshLambertMaterial({ color: 0x7c532d });
     this.handBlock = new THREE.Mesh(hbGeo, hbMat);
-    this.handBlock.position.set(0.46, -0.36, -0.62);
-    this.handBlock.rotation.set(0.28, 0.58, -0.14);
+    const axeHead = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.22, 0.26),
+      new THREE.MeshLambertMaterial({ color: 0xcbd5e1 }),
+    );
+    axeHead.position.set(0, 0.22, -0.1);
+    const axeBlade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.18, 0.08),
+      new THREE.MeshLambertMaterial({ color: 0xf1f5f9 }),
+    );
+    axeBlade.position.set(0, 0.2, -0.24);
+    this.handBlock.add(axeHead, axeBlade);
+    this.handBlock.position.set(0.46, -0.34, -0.62);
+    this.handBlock.rotation.set(0.28, 0.42, -0.18);
     this.handGroup.add(this.handBlock);
     this.camera.add(this.handGroup);
     this.scene.add(this.camera);
@@ -355,13 +366,13 @@ export class VoxelEngine {
       opacity: 0.72,
       fog: true,
     });
-    const geo = new THREE.BoxGeometry(1, 2.2, 1);
+    const geo = new THREE.BoxGeometry(1, 2.4, 1);
     for (let i = 0; i < 18; i++) {
       const w = 14 + (i % 4) * 8;
       const d = 10 + ((i * 3) % 4) * 6;
       const cloud = new THREE.Mesh(geo, cloudMat);
       cloud.scale.set(w, 1, d);
-      cloud.position.set(((i * 37) % 240) - 120, 46 + (i % 3) * 3, ((i * 53) % 240) - 120);
+      cloud.position.set(((i * 37) % 240) - 120, 66 + (i % 3) * 4, ((i * 53) % 240) - 120);
       this.cloudGroup.add(cloud);
     }
     this.scene.add(this.cloudGroup);
@@ -423,7 +434,7 @@ export class VoxelEngine {
         emissiveMesh: null,
         centerX,
         centerZ,
-        boundSphere: new THREE.Sphere(new THREE.Vector3(centerX, 14, centerZ), 28),
+        boundSphere: new THREE.Sphere(new THREE.Vector3(centerX, 32, centerZ), 48),
       };
       this.chunkEntries.set(key, entry);
       this.scene.add(group);
@@ -740,25 +751,16 @@ export class VoxelEngine {
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
     const sprint = this.keys.has('ControlLeft') || this.keys.has('KeyR');
-    const speed = this.flying ? FLY_SPEED * (sprint ? 1.45 : 1) : sprint ? SPRINT_SPEED : WALK_SPEED;
+    const speed = sprint ? SPRINT_SPEED : WALK_SPEED;
 
     this.vel.x = (moveX * cosY + moveZ * sinY) * speed;
     this.vel.z = (-moveX * sinY + moveZ * cosY) * speed;
 
-    if (this.flying) {
-      let vy = 0;
-      if (!this.controlsSuspended) {
-        if (this.keys.has('Space') || this.mobileUp) vy += FLY_SPEED * 0.75;
-        if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.mobileDown) vy -= FLY_SPEED * 0.75;
-      }
-      this.vel.y = vy;
-    } else {
-      this.vel.y -= GRAVITY * dt;
-      if (this.vel.y < -38) this.vel.y = -38;
-      if (!this.controlsSuspended && (this.keys.has('Space') || this.mobileUp) && this.grounded) {
-        this.vel.y = JUMP_VEL;
-        this.grounded = false;
-      }
+    this.vel.y -= GRAVITY * dt;
+    if (this.vel.y < -38) this.vel.y = -38;
+    if (!this.controlsSuspended && (this.keys.has('Space') || this.mobileJump) && this.grounded) {
+      this.vel.y = JUMP_VEL;
+      this.grounded = false;
     }
 
     const nextX = Math.max(WORLD_MIN_X + 1, Math.min(WORLD_MAX_X, this.pos.x + this.vel.x * dt));
@@ -781,7 +783,7 @@ export class VoxelEngine {
       if (this.boxCollides(this.pos.x, nextY, this.pos.z)) {
         this.vel.y = 0;
       } else {
-        this.pos.y = Math.min(CHUNK_HEIGHT + 16, nextY);
+        this.pos.y = Math.min(CHUNK_HEIGHT + 4, nextY);
       }
     }
 
@@ -791,7 +793,7 @@ export class VoxelEngine {
     this.localAvatar.animate(dt, this.movingNow, this.pitch);
 
     // Subtle held-block bob + swing in first-person
-    if (this.movingNow && !this.flying) this.handBob += dt * 9.0;
+    if (this.movingNow) this.handBob += dt * 9.0;
     const bobY = Math.sin(this.handBob) * 0.025;
     const bobX = Math.cos(this.handBob * 0.5) * 0.018;
     let swingRot = 0;
@@ -826,14 +828,46 @@ export class VoxelEngine {
     }
   }
 
+  private findAttackablePlayer(): { socketId: string; playerId: string; name: string } | null {
+    this.camera.getWorldDirection(this.camForward);
+    const ox = this.pos.x;
+    const oy = this.pos.y + EYE_OFFSET;
+    const oz = this.pos.z;
+    let bestDist = 4.4;
+    let best: { socketId: string; playerId: string; name: string } | null = null;
+
+    this.remotePlayers.forEach((rp, socketId) => {
+      if (!rp.avatar.root.visible) return;
+      const tx = rp.avatar.root.position.x - ox;
+      const ty = rp.avatar.root.position.y + 1.0 - oy;
+      const tz = rp.avatar.root.position.z - oz;
+      const dist = Math.hypot(tx, ty, tz);
+      if (dist > bestDist || dist < 0.05) return;
+      const dot = (tx * this.camForward.x + ty * this.camForward.y + tz * this.camForward.z) / dist;
+      if (dot > 0.78) {
+        bestDist = dist;
+        best = { socketId, playerId: rp.playerId, name: rp.name };
+      }
+    });
+    return best;
+  }
+
   public breakTarget(): void {
+    this.handSwing = 0.22;
+    this.localAvatar.triggerSwing();
+    this.callbacks.onSwing?.();
+
+    // Priority: hit player with axe (10 damage per hit = 10 hits to kill!)
+    const targetPlayer = this.findAttackablePlayer();
+    if (targetPlayer) {
+      this.callbacks.onAttackPlayer?.(targetPlayer.socketId, targetPlayer.playerId, targetPlayer.name);
+      return;
+    }
+
     const hit = this.currentTarget ?? this.raycastVoxel();
     if (!hit) return;
     const def = BLOCKS[hit.blockId];
     if (def?.unbreakable) return;
-    this.handSwing = 0.22;
-    this.localAvatar.triggerSwing();
-    this.callbacks.onSwing?.();
 
     const prevId = hit.blockId;
     const dirty = this.world.setBlock(hit.x, hit.y, hit.z, BLOCK_ID.AIR);
@@ -844,6 +878,16 @@ export class VoxelEngine {
       this.updateNearestPointLights();
       this.callbacks.onBlockChanged(hit.x, hit.y, hit.z, prevId, BLOCK_ID.AIR, dirty);
     }
+  }
+
+  public applyKnockback(dirX: number, dirZ: number): void {
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const nx = this.pos.x + (dirX / len) * 0.8;
+    const nz = this.pos.z + (dirZ / len) * 0.8;
+    if (!this.boxCollides(nx, this.pos.y, this.pos.z)) this.pos.x = Math.max(WORLD_MIN_X + 1, Math.min(WORLD_MAX_X, nx));
+    if (!this.boxCollides(this.pos.x, this.pos.y, nz)) this.pos.z = Math.max(WORLD_MIN_Z + 1, Math.min(WORLD_MAX_Z, nz));
+    this.vel.y = Math.max(this.vel.y, 4.2);
+    this.grounded = false;
   }
 
   public placeTarget(): void {
@@ -885,8 +929,9 @@ export class VoxelEngine {
   // Remote multiplayer avatar management
   public upsertRemotePlayer(p: RemotePlayerPayload): void {
     let entry = this.remotePlayers.get(p.socketId);
+    const colors = p.skin ? parseAvatarColors(p.skin, p.playerId) : undefined;
     if (!entry) {
-      const avatar = new MinecraftAvatar(p.playerId, p.name, p.clanName);
+      const avatar = new MinecraftAvatar(p.playerId, p.name, p.clanName, colors);
       avatar.root.position.set(p.x, p.y, p.z);
       this.scene.add(avatar.root);
       entry = {
@@ -910,6 +955,7 @@ export class VoxelEngine {
       entry.moving = p.moving;
       entry.speaking = p.speaking;
       entry.avatar.updateNameTag(p.clanName, p.name, p.speaking);
+      if (colors) entry.avatar.applyColors(colors);
     }
   }
 
@@ -942,6 +988,10 @@ export class VoxelEngine {
     this.localName = name;
     this.localClan = clanName;
     this.localAvatar.updateNameTag(clanName, name, false);
+  }
+
+  public setLocalAvatarColors(colors: AvatarColors): void {
+    this.localAvatar.applyColors(colors);
   }
 
   public getPlayerPosition(): { x: number; y: number; z: number } {
@@ -1019,8 +1069,7 @@ export class VoxelEngine {
   }
 
   private syncHandBlockColor(): void {
-    const mat = this.handBlock.material as THREE.MeshLambertMaterial;
-    mat.color.setHex(BLOCKS[this.selectedBlock]?.color ?? 0xb78e58);
+    // First-person held item is always the wood & steel axe — keep its materials unchanged.
   }
 
   public setSelectedBlock(id: BlockId): void {
@@ -1044,8 +1093,7 @@ export class VoxelEngine {
       this.keys.clear();
       this.mobileMove.x = 0;
       this.mobileMove.z = 0;
-      this.mobileUp = false;
-      this.mobileDown = false;
+      this.mobileJump = false;
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock();
       }
@@ -1061,12 +1109,6 @@ export class VoxelEngine {
     }
   }
 
-  public toggleFly(): boolean {
-    this.flying = !this.flying;
-    if (this.flying) this.vel.y = 0;
-    return this.flying;
-  }
-
   public setRenderDistance(chunks: number): void {
     this.renderDistance = Math.max(3, Math.min(10, Math.round(chunks)));
     const farDist = this.renderDistance * CHUNK_SIZE + 24;
@@ -1078,46 +1120,50 @@ export class VoxelEngine {
     }
   }
 
-  public applyTimeOfDay(mode: TimeOfDay): void {
+  // Real-time synchronized sky cycle identical for EVERY player worldwide (12-minute cycle)
+  private updateGlobalDayCycle(): void {
+    const CYCLE_MS = 12 * 60 * 1000;
+    const phase = (Date.now() % CYCLE_MS) / CYCLE_MS; // 0..1 (0 = dawn, 0.25 = noon, 0.5 = dusk, 0.75 = midnight)
+    const angle = phase * Math.PI * 2;
+    const elev = Math.sin(angle); // -1..1
+
+    const mode: TimeOfDay = elev > 0.22 ? 'day' : elev > -0.18 ? 'dusk' : 'night';
     this.timeOfDay = mode;
-    const discMat = this.skyDisc.material as THREE.MeshBasicMaterial;
-    if (mode === 'day') {
-      this.scene.background = new THREE.Color(0x7cc0f5);
-      if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.setHex(0x7cc0f5);
-      this.hemiLight.color.setHex(0xd9efff);
-      this.hemiLight.groundColor.setHex(0x5c7244);
-      this.hemiLight.intensity = 0.9;
-      this.sunLight.color.setHex(0xfff5e0);
-      this.sunLight.intensity = 1.4;
-      this.sunLight.position.set(60, 95, 45);
-      discMat.color.setHex(0xfff5b8);
-      this.cloudGroup.visible = true;
-      this.renderer.toneMappingExposure = 1.06;
-    } else if (mode === 'dusk') {
-      this.scene.background = new THREE.Color(0xd98659);
-      if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.setHex(0xd98659);
-      this.hemiLight.color.setHex(0xffc99e);
-      this.hemiLight.groundColor.setHex(0x3a3240);
-      this.hemiLight.intensity = 0.54;
-      this.sunLight.color.setHex(0xff9c59);
-      this.sunLight.intensity = 0.95;
-      this.sunLight.position.set(-70, 26, -30);
-      discMat.color.setHex(0xffb36b);
-      this.cloudGroup.visible = true;
-      this.renderer.toneMappingExposure = 1.0;
-    } else {
-      this.scene.background = new THREE.Color(0x0b1222);
-      if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.setHex(0x0b1222);
-      this.hemiLight.color.setHex(0x39507d);
-      this.hemiLight.groundColor.setHex(0x0e131e);
-      this.hemiLight.intensity = 0.28;
-      this.sunLight.color.setHex(0x8cb4ff);
-      this.sunLight.intensity = 0.34;
-      this.sunLight.position.set(-45, 70, -55);
-      discMat.color.setHex(0xdce8ff);
-      this.cloudGroup.visible = false;
-      this.renderer.toneMappingExposure = 1.02;
+
+    // Smooth sun arc across sky
+    const sx = Math.cos(angle) * 95;
+    const sy = Math.max(12, Math.abs(elev) * 95 + 10);
+    const sz = -65;
+    this.sunLight.position.set(sx, sy, sz);
+    this.skyDisc.position.set(sx * 1.1, sy * 1.05, sz * 1.3);
+    this.skyDisc.lookAt(this.pos.x, this.pos.y, this.pos.z);
+
+    // Smooth RGB blend between Night -> Dawn/Dusk -> Noon
+    const tDay = Math.max(0, Math.min(1, (elev + 0.15) / 0.5));
+    const tDusk = Math.max(0, 1 - Math.abs(elev) / 0.34);
+
+    const skyR = 0.05 + tDay * 0.44 + tDusk * 0.42;
+    const skyG = 0.07 + tDay * 0.68 + tDusk * 0.22;
+    const skyB = 0.15 + tDay * 0.81 + tDusk * 0.02;
+
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.setRGB(Math.min(1, skyR), Math.min(1, skyG), Math.min(1, skyB));
     }
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.setRGB(Math.min(1, skyR), Math.min(1, skyG), Math.min(1, skyB));
+    }
+
+    this.hemiLight.intensity = 0.32 + tDay * 0.6;
+    this.sunLight.intensity = 0.35 + tDay * 1.05;
+    this.sunLight.color.setRGB(1, 0.72 + tDay * 0.25, 0.52 + tDay * 0.42);
+    const discMat = this.skyDisc.material as THREE.MeshBasicMaterial;
+    if (elev >= 0) discMat.color.setHex(tDusk > 0.45 ? 0xffb36b : 0xfff5b8);
+    else discMat.color.setHex(0xdce8ff);
+    this.cloudGroup.visible = tDay > 0.18 || tDusk > 0.3;
+  }
+
+  public applyTimeOfDay(_mode: TimeOfDay): void {
+    this.updateGlobalDayCycle();
     this.updateNearestPointLights();
   }
 
@@ -1126,9 +1172,8 @@ export class VoxelEngine {
     this.mobileMove.z = z;
   }
 
-  public setMobileVertical(up: boolean, down: boolean): void {
-    this.mobileUp = up;
-    this.mobileDown = down;
+  public setMobileJump(active: boolean): void {
+    this.mobileJump = active;
   }
 
   public loadDeltas(deltas: ChunkDeltaMap): void {
@@ -1159,7 +1204,8 @@ export class VoxelEngine {
   }
 
   public teleportHome(): void {
-    this.pos.set(0.5, GROUND_Y + 1.05, 6.5);
+    const sy = getTerrainHeight(0, 6);
+    this.pos.set(0.5, sy + 1.05, 6.5);
     this.vel.set(0, 0, 0);
     this.yaw = 0;
     this.pitch = -0.12;
@@ -1168,12 +1214,6 @@ export class VoxelEngine {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (this.controlsSuspended) return;
-    if (e.code === 'Space' && !e.repeat) {
-      const now = performance.now();
-      if (now - this.lastSpaceTap < 280) this.toggleFly();
-      this.lastSpaceTap = now;
-    }
-    if (e.code === 'KeyF' && !e.repeat) this.toggleFly();
     if (e.code === 'KeyV' && !e.repeat) this.toggleThirdPerson();
     this.keys.add(e.code);
   };
@@ -1329,13 +1369,35 @@ export class VoxelEngine {
     this.updatePhysics(dt);
     this.updateParticles(dt);
 
-    // Smooth remote player avatar interpolation & animation
+    // Smooth remote player avatar interpolation & 1000-player distance cap (nearest 24 within 56 blocks)
     const lerpK = Math.min(1, dt * 11);
+    const px = this.pos.x;
+    const pz = this.pos.z;
+    const candidates: Array<{ rp: RemotePlayerEntry; d2: number }> = [];
     this.remotePlayers.forEach((rp) => {
+      const dx = rp.targetPos.x - px;
+      const dz = rp.targetPos.z - pz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= AVATAR_RENDER_DIST_SQ) {
+        candidates.push({ rp, d2 });
+      } else {
+        rp.avatar.root.visible = false;
+      }
+    });
+    if (candidates.length > MAX_VISIBLE_AVATARS) {
+      candidates.sort((a, b) => a.d2 - b.d2);
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const rp = candidates[i].rp;
+      if (i >= MAX_VISIBLE_AVATARS) {
+        rp.avatar.root.visible = false;
+        continue;
+      }
+      rp.avatar.root.visible = true;
       rp.avatar.root.position.lerp(rp.targetPos, lerpK);
       rp.avatar.root.rotation.y = rp.targetYaw + Math.PI;
       rp.avatar.animate(dt, rp.moving, rp.targetPitch);
-    });
+    }
 
     // Broadcast local movement at ~15 Hz
     this.moveBroadcastTimer += dt;
@@ -1358,6 +1420,7 @@ export class VoxelEngine {
     this.lightUpdateTimer += dt;
     if (this.lightUpdateTimer >= 0.125) {
       this.lightUpdateTimer = 0;
+      this.updateGlobalDayCycle();
       this.updateNearestPointLights();
     }
 
@@ -1381,7 +1444,6 @@ export class VoxelEngine {
         px: Math.floor(this.pos.x),
         py: Math.floor(this.pos.y),
         pz: Math.floor(this.pos.z),
-        flying: this.flying,
         thirdPerson: this.thirdPerson,
         pointerLocked: this.pointerLocked,
         blockCount: this.world.getTotalDeltaStats().blockCount,
@@ -1418,6 +1480,12 @@ export class VoxelEngine {
     this.remotePlayers.forEach((rp) => rp.avatar.dispose());
     this.remotePlayers.clear();
     this.localAvatar.dispose();
+    for (const child of this.handBlock.children) {
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        if (child.material instanceof THREE.Material) child.material.dispose();
+      }
+    }
     this.handBlock.geometry.dispose();
     (this.handBlock.material as THREE.Material).dispose();
     this.skyDisc.geometry.dispose();

@@ -1,18 +1,73 @@
 import * as THREE from 'three';
 
-function createPixelCanvas(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d')!;
-  ctx.imageSmoothingEnabled = false;
-  draw(ctx);
-  const tex = new THREE.CanvasTexture(c);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+export interface AvatarColors {
+  shirt: string;
+  pants: string;
+  shoes: string;
+  hair: string;
+  skin: string;
+}
+
+export const DEFAULT_SHIRT_PALETTE = ['#1ea7b8', '#e05a47', '#4a9e5c', '#7c5cd6', '#d69e2e', '#d65a96', '#3b82f6'];
+
+function hashStr(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+export function getDefaultAvatarColors(playerId: string): AvatarColors {
+  const h = hashStr(playerId);
+  return {
+    shirt: DEFAULT_SHIRT_PALETTE[h % DEFAULT_SHIRT_PALETTE.length],
+    pants: '#2f4378',
+    shoes: '#454952',
+    hair: '#3b281c',
+    skin: '#c99672',
+  };
+}
+
+export function serializeAvatarColors(c: AvatarColors): string {
+  return `${c.shirt},${c.pants},${c.shoes},${c.hair},${c.skin}`;
+}
+
+export function parseAvatarColors(raw: string | undefined, playerId: string): AvatarColors {
+  const fallback = getDefaultAvatarColors(playerId);
+  if (!raw || typeof raw !== 'string') return fallback;
+  const parts = raw.split(',');
+  if (parts.length !== 5) return fallback;
+  const hex = /^#[0-9a-fA-F]{6}$/;
+  return {
+    shirt: hex.test(parts[0]) ? parts[0] : fallback.shirt,
+    pants: hex.test(parts[1]) ? parts[1] : fallback.pants,
+    shoes: hex.test(parts[2]) ? parts[2] : fallback.shoes,
+    hair: hex.test(parts[3]) ? parts[3] : fallback.hair,
+    skin: hex.test(parts[4]) ? parts[4] : fallback.skin,
+  };
+}
+
+function drawFaceTexture(ctx: CanvasRenderingContext2D, skin: string, hair: string): void {
+  ctx.fillStyle = skin;
+  ctx.fillRect(0, 0, 8, 8);
+  // Hair fringe
+  ctx.fillStyle = hair;
+  ctx.fillRect(0, 0, 8, 2);
+  ctx.fillRect(0, 2, 1, 1);
+  ctx.fillRect(7, 2, 1, 1);
+  // Eyes
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(1, 4, 2, 1);
+  ctx.fillRect(5, 4, 2, 1);
+  ctx.fillStyle = '#283593';
+  ctx.fillRect(2, 4, 1, 1);
+  ctx.fillRect(5, 4, 1, 1);
+  // Nose & mouth subtle tint
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.fillRect(3, 5, 2, 1);
+  ctx.fillRect(2, 6, 4, 1);
 }
 
 function makeNameTagTexture(clanName: string, userName: string, speaking: boolean): THREE.CanvasTexture {
@@ -25,7 +80,7 @@ function makeNameTagTexture(clanName: string, userName: string, speaking: boolea
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Top line: RED Clan Name (never obscured, always bold red on top!)
+  // Top line: RED Clan Name
   if (clanName) {
     const label = `[${clanName.toUpperCase()}]`;
     ctx.font = '800 38px "DM Sans", system-ui, sans-serif';
@@ -42,7 +97,7 @@ function makeNameTagTexture(clanName: string, userName: string, speaking: boolea
     ctx.fillText(label, 256, 38);
   }
 
-  // Bottom line: Username right underneath the clan tag
+  // Bottom line: Username directly underneath clan tag
   const displayUser = speaking ? `● ${userName}` : userName;
   ctx.font = '700 40px "DM Sans", system-ui, sans-serif';
   const uw = Math.min(480, ctx.measureText(displayUser).width + 34);
@@ -66,18 +121,6 @@ function makeNameTagTexture(clanName: string, userName: string, speaking: boolea
   return tex;
 }
 
-// Deterministic shirt color palette from playerId so every player looks distinct
-const SHIRT_COLORS = ['#1ea7b8', '#e05a47', '#4a9e5c', '#7c5cd6', '#d69e2e', '#d65a96', '#3b82f6'];
-
-function hashStr(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h);
-}
-
 export class MinecraftAvatar {
   readonly root = new THREE.Group();
   readonly headGroup = new THREE.Group();
@@ -91,69 +134,65 @@ export class MinecraftAvatar {
   private swingTimer = 0;
   private lastTagKey = '';
   private currentTagTex: THREE.CanvasTexture;
+
+  private readonly faceCanvas: HTMLCanvasElement;
+  private readonly faceCtx: CanvasRenderingContext2D;
+  private readonly faceTex: THREE.CanvasTexture;
+  private readonly skinMat: THREE.MeshLambertMaterial;
+  private readonly hairMat: THREE.MeshLambertMaterial;
+  private readonly faceMat: THREE.MeshLambertMaterial;
+  private readonly shirtMat: THREE.MeshLambertMaterial;
+  private readonly pantsMat: THREE.MeshLambertMaterial;
+  private readonly shoeMat: THREE.MeshLambertMaterial;
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
-  constructor(playerId: string, name: string, clanName: string) {
-    const h = hashStr(playerId);
-    const shirtHex = SHIRT_COLORS[h % SHIRT_COLORS.length];
+  constructor(playerId: string, name: string, clanName: string, initialColors?: AvatarColors) {
+    const colors = initialColors ?? getDefaultAvatarColors(playerId);
 
-    // Face texture (crisp Minecraft Steve style)
-    const faceTex = createPixelCanvas(8, 8, (ctx) => {
-      ctx.fillStyle = '#c99672';
-      ctx.fillRect(0, 0, 8, 8);
-      // Hair fringe
-      ctx.fillStyle = '#3b281c';
-      ctx.fillRect(0, 0, 8, 2);
-      ctx.fillRect(0, 2, 1, 1);
-      ctx.fillRect(7, 2, 1, 1);
-      // Eyes
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(1, 4, 2, 1);
-      ctx.fillRect(5, 4, 2, 1);
-      ctx.fillStyle = '#3f51b5';
-      ctx.fillRect(2, 4, 1, 1);
-      ctx.fillRect(5, 4, 1, 1);
-      // Nose
-      ctx.fillStyle = '#a87453';
-      ctx.fillRect(3, 5, 2, 1);
-      // Mouth / beard hint
-      ctx.fillStyle = '#6b422b';
-      ctx.fillRect(2, 6, 4, 1);
-    });
-    this.disposables.push(faceTex);
+    this.faceCanvas = document.createElement('canvas');
+    this.faceCanvas.width = 8;
+    this.faceCanvas.height = 8;
+    this.faceCtx = this.faceCanvas.getContext('2d')!;
+    this.faceCtx.imageSmoothingEnabled = false;
+    drawFaceTexture(this.faceCtx, colors.skin, colors.hair);
 
-    const skinMat = new THREE.MeshLambertMaterial({ color: 0xc99672 });
-    const hairMat = new THREE.MeshLambertMaterial({ color: 0x3b281c });
-    const faceMat = new THREE.MeshLambertMaterial({ map: faceTex });
-    const shirtMat = new THREE.MeshLambertMaterial({ color: shirtHex });
-    const pantsMat = new THREE.MeshLambertMaterial({ color: 0x2f4378 });
-    const shoeMat = new THREE.MeshLambertMaterial({ color: 0x454952 });
-    this.disposables.push(skinMat, hairMat, faceMat, shirtMat, pantsMat, shoeMat);
+    this.faceTex = new THREE.CanvasTexture(this.faceCanvas);
+    this.faceTex.magFilter = THREE.NearestFilter;
+    this.faceTex.minFilter = THREE.NearestFilter;
+    this.faceTex.colorSpace = THREE.SRGBColorSpace;
 
-    // Legs (height 0.68)
+    this.skinMat = new THREE.MeshLambertMaterial({ color: colors.skin });
+    this.hairMat = new THREE.MeshLambertMaterial({ color: colors.hair });
+    this.faceMat = new THREE.MeshLambertMaterial({ map: this.faceTex });
+    this.shirtMat = new THREE.MeshLambertMaterial({ color: colors.shirt });
+    this.pantsMat = new THREE.MeshLambertMaterial({ color: colors.pants });
+    this.shoeMat = new THREE.MeshLambertMaterial({ color: colors.shoes });
+    this.disposables.push(this.faceTex, this.skinMat, this.hairMat, this.faceMat, this.shirtMat, this.pantsMat, this.shoeMat);
+
+    // Legs
     const legGeo = new THREE.BoxGeometry(0.24, 0.56, 0.24);
     const shoeGeo = new THREE.BoxGeometry(0.25, 0.14, 0.28);
     this.disposables.push(legGeo, shoeGeo);
 
     this.leftLegPivot.position.set(-0.13, 0.68, 0);
-    const lLeg = new THREE.Mesh(legGeo, pantsMat);
+    const lLeg = new THREE.Mesh(legGeo, this.pantsMat);
     lLeg.position.y = -0.28;
-    const lShoe = new THREE.Mesh(shoeGeo, shoeMat);
+    const lShoe = new THREE.Mesh(shoeGeo, this.shoeMat);
     lShoe.position.set(0, -0.61, 0.02);
     this.leftLegPivot.add(lLeg, lShoe);
 
     this.rightLegPivot.position.set(0.13, 0.68, 0);
-    const rLeg = new THREE.Mesh(legGeo, pantsMat);
+    const rLeg = new THREE.Mesh(legGeo, this.pantsMat);
     rLeg.position.y = -0.28;
-    const rShoe = new THREE.Mesh(shoeGeo, shoeMat);
+    const rShoe = new THREE.Mesh(shoeGeo, this.shoeMat);
     rShoe.position.set(0, -0.61, 0.02);
     this.rightLegPivot.add(rLeg, rShoe);
     this.root.add(this.leftLegPivot, this.rightLegPivot);
 
-    // Torso (height 0.68)
+    // Torso
     const bodyGeo = new THREE.BoxGeometry(0.5, 0.68, 0.25);
     this.disposables.push(bodyGeo);
-    const body = new THREE.Mesh(bodyGeo, shirtMat);
+    const body = new THREE.Mesh(bodyGeo, this.shirtMat);
     body.position.set(0, 1.02, 0);
     this.root.add(body);
 
@@ -163,24 +202,43 @@ export class MinecraftAvatar {
     this.disposables.push(sleeveGeo, foreGeo);
 
     this.leftArmPivot.position.set(-0.37, 1.28, 0);
-    const lSleeve = new THREE.Mesh(sleeveGeo, shirtMat);
+    const lSleeve = new THREE.Mesh(sleeveGeo, this.shirtMat);
     lSleeve.position.y = -0.08;
-    const lFore = new THREE.Mesh(foreGeo, skinMat);
+    const lFore = new THREE.Mesh(foreGeo, this.skinMat);
     lFore.position.y = -0.4;
     this.leftArmPivot.add(lSleeve, lFore);
 
     this.rightArmPivot.position.set(0.37, 1.28, 0);
-    const rSleeve = new THREE.Mesh(sleeveGeo, shirtMat);
+    const rSleeve = new THREE.Mesh(sleeveGeo, this.shirtMat);
     rSleeve.position.y = -0.08;
-    const rFore = new THREE.Mesh(foreGeo, skinMat);
+    const rFore = new THREE.Mesh(foreGeo, this.skinMat);
     rFore.position.y = -0.4;
-    this.rightArmPivot.add(rSleeve, rFore);
+
+    // 3D Minecraft Axe held in every player's right hand
+    const axeHandleGeo = new THREE.BoxGeometry(0.07, 0.62, 0.07);
+    const axeHeadGeo = new THREE.BoxGeometry(0.08, 0.24, 0.3);
+    const axeEdgeGeo = new THREE.BoxGeometry(0.06, 0.2, 0.08);
+    const woodMat = new THREE.MeshLambertMaterial({ color: 0x7c532d });
+    const steelMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+    const edgeMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+    this.disposables.push(axeHandleGeo, axeHeadGeo, axeEdgeGeo, woodMat, steelMat, edgeMat);
+    const axeGroup = new THREE.Group();
+    const axeHandle = new THREE.Mesh(axeHandleGeo, woodMat);
+    axeHandle.position.set(0, 0.14, 0);
+    const axeHead = new THREE.Mesh(axeHeadGeo, steelMat);
+    axeHead.position.set(0, 0.36, 0.12);
+    const axeEdge = new THREE.Mesh(axeEdgeGeo, edgeMat);
+    axeEdge.position.set(0, 0.34, 0.28);
+    axeGroup.add(axeHandle, axeHead, axeEdge);
+    axeGroup.position.set(0, -0.52, 0.16);
+    axeGroup.rotation.x = Math.PI * 0.34;
+    this.rightArmPivot.add(rSleeve, rFore, axeGroup);
     this.root.add(this.leftArmPivot, this.rightArmPivot);
 
-    // Head (0.48 cube) with front face (+Z)
+    // Head
     const headGeo = new THREE.BoxGeometry(0.48, 0.48, 0.48);
     this.disposables.push(headGeo);
-    const headMats = [skinMat, skinMat, hairMat, skinMat, faceMat, hairMat];
+    const headMats = [this.skinMat, this.skinMat, this.hairMat, this.skinMat, this.faceMat, this.hairMat];
     const head = new THREE.Mesh(headGeo, headMats);
     head.position.y = 0.24;
     this.headGroup.position.set(0, 1.36, 0);
@@ -202,6 +260,16 @@ export class MinecraftAvatar {
     this.nameSprite.scale.set(2.25, 0.65, 1);
     this.nameSprite.renderOrder = 10;
     this.root.add(this.nameSprite);
+  }
+
+  public applyColors(colors: AvatarColors): void {
+    this.shirtMat.color.set(colors.shirt);
+    this.pantsMat.color.set(colors.pants);
+    this.shoeMat.color.set(colors.shoes);
+    this.hairMat.color.set(colors.hair);
+    this.skinMat.color.set(colors.skin);
+    drawFaceTexture(this.faceCtx, colors.skin, colors.hair);
+    this.faceTex.needsUpdate = true;
   }
 
   public updateNameTag(clanName: string, userName: string, speaking: boolean): void {

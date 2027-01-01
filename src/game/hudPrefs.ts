@@ -8,8 +8,8 @@ export interface WidgetPos {
 export interface HudPreferences {
   controlMode: ControlMode;
   sensitivity: number; // 0.4 .. 2.2
-  padScale: number; // 0.7 .. 1.45
-  buttonScale: number; // 0.75 .. 1.5
+  padScale: number; // 0.7 .. 1.4
+  buttonScale: number; // 0.75 .. 1.35
   opacity: number; // 0.4 .. 1.0
   movePos: WidgetPos;
   breakPos: WidgetPos;
@@ -17,19 +17,20 @@ export interface HudPreferences {
   jumpPos: WidgetPos;
 }
 
+// Generous non-overlapping side-by-side layout for QIR + QOY + TULLAN below
 export const DEFAULT_HUD_PREFS: HudPreferences = {
   controlMode: 'joystick',
   sensitivity: 1.0,
-  padScale: 1.05,
-  buttonScale: 1.1,
+  padScale: 1.0,
+  buttonScale: 1.0,
   opacity: 0.92,
-  movePos: { x: 14, y: 74 },
-  breakPos: { x: 78, y: 68 },
-  placePos: { x: 90, y: 62 },
-  jumpPos: { x: 86, y: 78 },
+  movePos: { x: 15, y: 69 },
+  breakPos: { x: 71, y: 60 },
+  placePos: { x: 89, y: 60 },
+  jumpPos: { x: 80, y: 76 },
 };
 
-const STORAGE_KEY = 'craftworld_hud_prefs_v1';
+const STORAGE_KEY = 'craftworld_hud_prefs_v2';
 
 export function loadHudPrefs(): HudPreferences {
   try {

@@ -1,5 +1,5 @@
 export type BlockCategory = 'blocks' | 'lights';
-export type BlockShape = 'cube' | 'torch' | 'lantern' | 'bed';
+export type BlockShape = 'cube' | 'torch' | 'lantern' | 'bed' | 'fruit';
 
 export const BLOCK_ID = {
   AIR: 0,
@@ -30,6 +30,7 @@ export const BLOCK_ID = {
   SEA_LANTERN: 24,
   WARM_LAMP: 25,
   BED: 26,
+  FRUIT: 27,
 } as const;
 
 export type BlockId = (typeof BLOCK_ID)[keyof typeof BLOCK_ID];
@@ -90,6 +91,7 @@ export const TILE = {
   BED_TOP: 29,
   BED_SIDE: 30,
   BED_PILLOW: 31,
+  FRUIT: 32,
 } as const;
 
 export const BLOCKS: Record<number, BlockDef> = {
@@ -474,6 +476,21 @@ export const BLOCKS: Record<number, BlockDef> = {
     tileSide: TILE.BED_SIDE,
     tileBottom: TILE.OAK_PLANKS,
     color: 0xc93535,
+  },
+  [BLOCK_ID.FRUIT]: {
+    id: BLOCK_ID.FRUIT,
+    name: 'Meyvə (+20 Can)',
+    category: 'blocks',
+    shape: 'fruit',
+    solid: false,
+    opaque: false,
+    transparent: false,
+    emissive: false,
+    hidden: true,
+    tileTop: TILE.FRUIT,
+    tileSide: TILE.FRUIT,
+    tileBottom: TILE.FRUIT,
+    color: 0xf03e3e,
   },
 };
 

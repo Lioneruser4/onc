@@ -19,11 +19,12 @@ service cloud.firestore {
 
     function isValidPlayer(playerId) {
       return incoming().keys().hasAll(['playerId', 'name', 'clanId', 'clanName', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
-        && incoming().keys().hasOnly(['playerId', 'name', 'clanId', 'clanName', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
+        && incoming().keys().hasOnly(['playerId', 'name', 'clanId', 'clanName', 'skin', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
         && incoming().playerId == playerId
         && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 32
         && incoming().clanId is string && incoming().clanId.size() <= 40
         && incoming().clanName is string && incoming().clanName.size() <= 20
+        && (!('skin' in incoming()) || (incoming().skin is string && incoming().skin.size() <= 42))
         && incoming().hasBed is bool
         && incoming().bedX is int && incoming().bedX >= -512 && incoming().bedX <= 512
         && incoming().bedY is int && incoming().bedY >= 0 && incoming().bedY <= 128

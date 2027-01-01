@@ -406,6 +406,13 @@ export function buildChunkGeometry(world: VoxelWorldData, cx: number, cz: number
           continue;
         }
 
+        if (def.shape === 'fruit') {
+          // Juicy hanging orchard fruit + short wooden stem
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.25, 0.22, 0.25, 0.75, 0.72, 0.75, def.tileTop, def.tileSide, def.tileBottom, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.46, 0.72, 0.46, 0.54, 1.0, 0.54, 9, 9, 9, false);
+          continue;
+        }
+
         const targetBuf = def.emissive ? emissiveBuf : def.transparent ? transBuf : opaqueBuf;
 
         for (let f = 0; f < 6; f++) {

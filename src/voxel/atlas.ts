@@ -457,6 +457,26 @@ function drawAtlas(canvas: HTMLCanvasElement): void {
 
   // Bed Pillow
   fillNoisy(ctx, TILE.BED_PILLOW, 0xf2f4f8, 10, 103);
+
+  // Fruit (juicy bright red/orange orchard apple)
+  {
+    const [ox, oy] = tileOrigin(TILE.FRUIT);
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const d = Math.hypot(x - 7.5, y - 8);
+        const n = (hash2d(x, y, 111) - 0.5) * 18;
+        if (y <= 3 && x >= 6 && x <= 9) {
+          putPx(ctx, ox, oy, x, y, 92, 168, 48); // tiny leaf
+        } else if (x >= 4 && x <= 6 && y >= 5 && y <= 7) {
+          putPx(ctx, ox, oy, x, y, 255, 198, 128); // glossy highlight
+        } else if (d > 5.5) {
+          putPx(ctx, ox, oy, x, y, 178 + n * 0.4, 28, 28);
+        } else {
+          putPx(ctx, ox, oy, x, y, 236 + n * 0.5, 62 + n * 0.3, 46);
+        }
+      }
+    }
+  }
 }
 
 export interface AtlasBundle {
@@ -507,6 +527,18 @@ function renderBlockIcon(atlasCanvas: HTMLCanvasElement, blockId: BlockId): stri
     ctx.fillRect(20, 14, 22, 12);
     ctx.fillStyle = '#a52222';
     ctx.fillRect(20, 22, 22, 4);
+    return c.toDataURL();
+  }
+
+  if (def.shape === 'fruit') {
+    ctx.fillStyle = '#5da832';
+    ctx.fillRect(22, 6, 8, 6);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(12, 12, 24, 26);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(14, 14, 14, 18);
+    ctx.fillStyle = '#ffd6a5';
+    ctx.fillRect(16, 16, 5, 5);
     return c.toDataURL();
   }
 

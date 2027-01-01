@@ -17,6 +17,7 @@ interface TelegramWebApp {
       username?: string;
       first_name?: string;
       last_name?: string;
+      language_code?: string;
     };
   };
 }
@@ -40,17 +41,30 @@ function sanitizeName(raw: string): string {
   return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 28);
 }
 
+export function tryLockLandscape(): void {
+  try {
+    const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+    if (orient && typeof orient.lock === 'function') {
+      void orient.lock('landscape').catch(() => {});
+    }
+  } catch {
+    // Orientation lock may not be permitted outside user gesture
+  }
+}
+
 export function initTelegramFullscreen(): void {
   const tg = window.Telegram?.WebApp;
-  if (!tg) return;
-  try {
-    tg.ready?.();
-    tg.expand?.();
-    tg.disableVerticalSwipes?.();
-    tg.requestFullscreen?.();
-  } catch {
-    // Fallback cleanly in older Telegram clients or browsers
+  if (tg) {
+    try {
+      tg.ready?.();
+      tg.expand?.();
+      tg.disableVerticalSwipes?.();
+      tg.requestFullscreen?.();
+    } catch {
+      // Fallback cleanly in older Telegram clients
+    }
   }
+  tryLockLandscape();
 }
 
 export function requestBrowserFullscreen(): void {
@@ -58,6 +72,7 @@ export function requestBrowserFullscreen(): void {
   if (tg?.requestFullscreen) {
     try {
       tg.requestFullscreen();
+      tryLockLandscape();
       return;
     } catch {
       // Fall through to standard Fullscreen API
@@ -65,7 +80,7 @@ export function requestBrowserFullscreen(): void {
   }
   try {
     if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.();
+      void document.documentElement.requestFullscreen?.().then(() => tryLockLandscape()).catch(() => {});
     } else {
       void document.exitFullscreen?.();
     }

@@ -13,10 +13,12 @@ import type { HudPreferences, WidgetPos } from '../game/hudPrefs';
 interface TouchPadProps {
   prefs: HudPreferences;
   editing: boolean;
-  flying: boolean;
+  breakLabel?: string;
+  placeLabel?: string;
+  jumpLabel?: string;
   onUpdatePrefs: (patch: Partial<HudPreferences>) => void;
   onMove: (x: number, z: number) => void;
-  onVertical: (up: boolean, down: boolean) => void;
+  onJump: (active: boolean) => void;
   onBreak: () => void;
   onPlace: () => void;
 }
@@ -26,21 +28,21 @@ type DragTarget = 'movePos' | 'breakPos' | 'placePos' | 'jumpPos' | null;
 export function TouchPad({
   prefs,
   editing,
-  flying,
+  breakLabel = 'QIR',
+  placeLabel = 'QOY',
+  jumpLabel = 'TULLAN',
   onUpdatePrefs,
   onMove,
-  onVertical,
+  onJump,
   onBreak,
   onPlace,
 }: TouchPadProps) {
   const baseRef = useRef<HTMLDivElement | null>(null);
   const stickIdRef = useRef<number | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const upRef = useRef(false);
-  const downRef = useRef(false);
   const dragRef = useRef<DragTarget>(null);
 
-  const clampPct = (v: number): number => Math.max(6, Math.min(94, v));
+  const clampPct = (v: number): number => Math.max(8, Math.min(92, v));
 
   const startDrag = (target: DragTarget) => (e: React.PointerEvent) => {
     if (!editing) return;
@@ -81,10 +83,7 @@ export function TouchPad({
     onMove(dx / maxR, dy / maxR);
   };
 
-  const setDir = (x: number, z: number) => {
-    onMove(x, z);
-  };
-
+  const setDir = (x: number, z: number) => onMove(x, z);
   const editRing = editing ? 'ring-2 ring-yellow-400 cursor-move' : '';
 
   return (
@@ -97,7 +96,7 @@ export function TouchPad({
     >
       {/* Movement Widget: Virtual Joystick OR D-Pad Buttons */}
       <div
-        className={`pointer-events-auto fixed -translate-x-1/2 -translate-y-1/2 rounded-full ${editRing}`}
+        className={`pointer-events-auto fixed rounded-full ${editRing}`}
         style={{
           left: `${prefs.movePos.x}%`,
           top: `${prefs.movePos.y}%`,
@@ -114,7 +113,7 @@ export function TouchPad({
         {prefs.controlMode === 'joystick' ? (
           <div
             ref={baseRef}
-            className="relative h-32 w-32 rounded-full border-2 border-white/30 bg-slate-900/45 shadow-lg flex items-center justify-center touch-none"
+            className="relative h-28 w-28 rounded-full border-2 border-white/30 bg-slate-900/50 shadow-lg flex items-center justify-center touch-none"
             onTouchStart={(e) => {
               if (editing) return;
               const t = e.changedTouches[0];
@@ -142,9 +141,9 @@ export function TouchPad({
               }
             }}
           >
-            <div className="absolute h-20 w-20 rounded-full border border-white/15" />
+            <div className="absolute h-16 w-16 rounded-full border border-white/15" />
             <div
-              className="h-14 w-14 rounded-full bg-white/85 border-2 border-slate-900/40 shadow-md"
+              className="h-12 w-12 rounded-full bg-white/85 border-2 border-slate-900/40 shadow-md"
               style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
             />
           </div>
@@ -163,9 +162,9 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(0, -1)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900/70 text-white active:bg-white/25"
+              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
             >
-              <ArrowUp className="h-6 w-6" />
+              <ArrowUp className="h-5 w-5" />
             </button>
             <div />
 
@@ -181,11 +180,11 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(-1, 0)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900/70 text-white active:bg-white/25"
+              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
             >
-              <ArrowLeft className="h-6 w-6" />
+              <ArrowLeft className="h-5 w-5" />
             </button>
-            <div className="h-12 w-12 rounded-xl bg-black/25 border border-white/10" />
+            <div className="h-11 w-11 rounded-xl bg-black/25 border border-white/10" />
             <button
               type="button"
               aria-label="Sağ"
@@ -198,9 +197,9 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(1, 0)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900/70 text-white active:bg-white/25"
+              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
             >
-              <ArrowRight className="h-6 w-6" />
+              <ArrowRight className="h-5 w-5" />
             </button>
 
             <div />
@@ -216,20 +215,20 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(0, 1)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900/70 text-white active:bg-white/25"
+              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
             >
-              <ArrowDown className="h-6 w-6" />
+              <ArrowDown className="h-5 w-5" />
             </button>
             <div />
           </div>
         )}
       </div>
 
-      {/* Break Block Button (Bold, Crisp Red-Amber Action) */}
+      {/* Side-by-side Break Block Button (left of pair) */}
       <button
         type="button"
-        aria-label="Blok Sındır"
-        className={`pointer-events-auto fixed flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 border-red-300/75 bg-gradient-to-b from-red-500/85 to-red-700/90 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
+        aria-label="Blok Qır"
+        className={`pointer-events-auto fixed flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 border-red-300/80 bg-gradient-to-b from-red-500/90 to-red-700/95 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
         style={{
           left: `${prefs.breakPos.x}%`,
           top: `${prefs.breakPos.y}%`,
@@ -245,15 +244,15 @@ export function TouchPad({
           if (!editing) onBreak();
         }}
       >
-        <Pickaxe className="h-6 w-6" />
-        <span className="text-[10px] font-bold tracking-wide">QIR</span>
+        <Pickaxe className="h-5 w-5" />
+        <span className="text-[10px] font-bold tracking-wide leading-none">{breakLabel}</span>
       </button>
 
-      {/* Place Block Button (Bold, Crisp Emerald Action) */}
+      {/* Side-by-side Place Block Button (right of pair) */}
       <button
         type="button"
         aria-label="Blok Qoy"
-        className={`pointer-events-auto fixed flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 border-emerald-200/85 bg-gradient-to-b from-emerald-500/90 to-emerald-700/95 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
+        className={`pointer-events-auto fixed flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 border-emerald-200/85 bg-gradient-to-b from-emerald-500/90 to-emerald-700/95 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
         style={{
           left: `${prefs.placePos.x}%`,
           top: `${prefs.placePos.y}%`,
@@ -269,57 +268,34 @@ export function TouchPad({
           if (!editing) onPlace();
         }}
       >
-        <Box className="h-6 w-6" />
-        <span className="text-[10px] font-bold tracking-wide">QOY</span>
+        <Box className="h-5 w-5" />
+        <span className="text-[10px] font-bold tracking-wide leading-none">{placeLabel}</span>
       </button>
 
-      {/* Jump / Fly Up-Down Cluster */}
-      <div
-        className={`pointer-events-auto fixed flex items-center gap-2 rounded-2xl ${editRing}`}
+      {/* Jump Button (centered cleanly below QIR & QOY — no fly button!) */}
+      <button
+        type="button"
+        aria-label="Tullan"
+        className={`pointer-events-auto fixed flex h-14 w-28 items-center justify-center gap-1.5 rounded-2xl border-2 border-yellow-300/80 bg-gradient-to-b from-amber-500/85 to-amber-600/95 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
         style={{
           left: `${prefs.jumpPos.x}%`,
           top: `${prefs.jumpPos.y}%`,
           transform: `translate(-50%, -50%) scale(${prefs.buttonScale})`,
         }}
         onPointerDown={startDrag('jumpPos')}
+        onTouchStart={(e) => {
+          if (editing) return;
+          e.preventDefault();
+          onJump(true);
+        }}
+        onTouchEnd={() => onJump(false)}
+        onMouseDown={() => !editing && onJump(true)}
+        onMouseUp={() => onJump(false)}
+        onMouseLeave={() => onJump(false)}
       >
-        {flying && (
-          <button
-            type="button"
-            aria-label="Aşağı en"
-            onTouchStart={(e) => {
-              if (editing) return;
-              e.preventDefault();
-              downRef.current = true;
-              onVertical(upRef.current, true);
-            }}
-            onTouchEnd={() => {
-              downRef.current = false;
-              onVertical(upRef.current, false);
-            }}
-            className="flex h-12 w-12 items-center justify-center rounded-xl border-2 border-white/30 bg-slate-800/85 text-white shadow-lg"
-          >
-            <ArrowDown className="h-6 w-6" />
-          </button>
-        )}
-        <button
-          type="button"
-          aria-label="Tullan"
-          onTouchStart={(e) => {
-            if (editing) return;
-            e.preventDefault();
-            upRef.current = true;
-            onVertical(true, downRef.current);
-          }}
-          onTouchEnd={() => {
-            upRef.current = false;
-            onVertical(false, downRef.current);
-          }}
-          className="flex h-13 w-13 items-center justify-center rounded-xl border-2 border-yellow-300/75 bg-amber-500/80 text-white shadow-lg active:scale-95"
-        >
-          <ArrowUp className="h-6 w-6" />
-        </button>
-      </div>
+        <ArrowUp className="h-5 w-5" />
+        <span className="text-xs font-bold tracking-wide">{jumpLabel}</span>
+      </button>
     </div>
   );
 }
