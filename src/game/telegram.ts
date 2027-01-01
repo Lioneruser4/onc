@@ -48,6 +48,13 @@ declare global {
 const LOCAL_ID_KEY = 'craftworld_player_id_v1';
 const LOCAL_NAME_KEY = 'craftworld_player_name_v1';
 
+export const OWNER_TELEGRAM_ID = '976640409';
+export const OWNER_PLAYER_ID = `tg_${OWNER_TELEGRAM_ID}`;
+
+export function isOwnerPlayer(playerId: string): boolean {
+  return playerId === OWNER_PLAYER_ID;
+}
+
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
 }
@@ -68,18 +75,26 @@ export function isTouchDevice(): boolean {
 export function syncTelegramSafeArea(): void {
   const tg = window.Telegram?.WebApp;
   const root = document.documentElement;
+  const rotatedPortrait = isTouchDevice() && window.innerHeight > window.innerWidth;
   if (tg) {
-    const topSafe = (tg.safeAreaInset?.top ?? 0) + (tg.contentSafeAreaInset?.top ?? 0);
-    const botSafe = Math.max(tg.safeAreaInset?.bottom ?? 0, tg.contentSafeAreaInset?.bottom ?? 0);
-    const leftSafe = Math.max(tg.safeAreaInset?.left ?? 0, tg.contentSafeAreaInset?.left ?? 0);
-    const rightSafe = Math.max(tg.safeAreaInset?.right ?? 0, tg.contentSafeAreaInset?.right ?? 0);
-    // Keep HUD buttons at the very top edge (just below the phone safe area)
-    root.style.setProperty('--tg-top-inset', `${Math.max(4, topSafe + 2)}px`);
-    root.style.setProperty('--tg-bottom-inset', `${Math.max(10, botSafe)}px`);
-    root.style.setProperty('--tg-left-inset', `${Math.max(10, leftSafe)}px`);
-    root.style.setProperty('--tg-right-inset', `${Math.max(10, rightSafe)}px`);
+    const rawTop = (tg.safeAreaInset?.top ?? 0) + (tg.contentSafeAreaInset?.top ?? 0);
+    const rawBot = Math.max(tg.safeAreaInset?.bottom ?? 0, tg.contentSafeAreaInset?.bottom ?? 0);
+    const rawLeft = Math.max(tg.safeAreaInset?.left ?? 0, tg.contentSafeAreaInset?.left ?? 0);
+    const rawRight = Math.max(tg.safeAreaInset?.right ?? 0, tg.contentSafeAreaInset?.right ?? 0);
+    if (rotatedPortrait) {
+      // Root is rotated 90deg clockwise: portrait top maps to game left edge, portrait bottom to game right edge
+      root.style.setProperty('--tg-top-inset', `${Math.max(8, rawRight + 6)}px`);
+      root.style.setProperty('--tg-bottom-inset', `${Math.max(10, rawLeft + 6)}px`);
+      root.style.setProperty('--tg-left-inset', `${Math.max(12, rawTop + 4)}px`);
+      root.style.setProperty('--tg-right-inset', `${Math.max(12, rawBot + 6)}px`);
+    } else {
+      root.style.setProperty('--tg-top-inset', `${Math.max(6, rawTop + 4)}px`);
+      root.style.setProperty('--tg-bottom-inset', `${Math.max(10, rawBot)}px`);
+      root.style.setProperty('--tg-left-inset', `${Math.max(10, rawLeft)}px`);
+      root.style.setProperty('--tg-right-inset', `${Math.max(10, rawRight)}px`);
+    }
   } else {
-    root.style.setProperty('--tg-top-inset', '4px');
+    root.style.setProperty('--tg-top-inset', '6px');
     root.style.setProperty('--tg-bottom-inset', '12px');
     root.style.setProperty('--tg-left-inset', '12px');
     root.style.setProperty('--tg-right-inset', '12px');

@@ -102,7 +102,7 @@ function makeNameTagTexture(clanName: string, userName: string, speaking: boolea
 
   // Top line: RED Clan Name
   if (clanName) {
-    const label = `[${clanName.toUpperCase()}]`;
+    const label = clanName;
     ctx.font = '800 38px "DM Sans", system-ui, sans-serif';
     const w = Math.min(480, ctx.measureText(label).width + 30);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';

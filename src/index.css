@@ -9,6 +9,7 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    background: #1a222d;
     overscroll-behavior: none;
     touch-action: none;
     -webkit-user-select: none;
@@ -40,6 +41,7 @@
   left: 0;
   width: 100dvh;
   height: 100dvw;
+  overflow: hidden;
   transform: rotate(90deg) translateY(-100%);
   transform-origin: top left;
 }

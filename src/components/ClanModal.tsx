@@ -115,7 +115,7 @@ export function ClanModal({
               <div className="text-[11px] text-white/65">
                 Sizin Klanınız {isOwner ? '• Sahib' : ''}
               </div>
-              <div className="font-bold text-red-400 text-base">[{currentClanName.toUpperCase()}]</div>
+              <div className="font-bold text-red-400 text-base">{currentClanName}</div>
             </div>
             <button
               type="button"
@@ -194,7 +194,7 @@ export function ClanModal({
                 {invitablePlayers.map((p) => (
                   <div key={p.socketId} className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-1.5">
                     <span className="text-xs text-white truncate">
-                      {p.clanName && <span className="text-red-400 mr-1">[{p.clanName.toUpperCase()}]</span>}
+                      {p.clanName && <span className="text-red-400 mr-1">{p.clanName}</span>}
                       {p.name}
                     </span>
                     <button
@@ -242,23 +242,33 @@ export function ClanModal({
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-red-400 truncate">
                         <span className="text-white/40 font-mono-hud text-xs mr-1">#{idx + 1}</span>
-                        [{c.name.toUpperCase()}]
+                        {c.name}
                       </div>
                       <div className="text-[11px] text-white/55">
                         Sahibi: {c.ownerName} • {c.memberCount} üzv
                       </div>
                     </div>
                     {!isMine && !currentClanId ? (
-                      <button
-                        type="button"
-                        disabled={applied}
-                        onClick={() => onApplyClan(c)}
-                        className={`mc-btn rounded-lg px-3 py-1.5 text-xs font-semibold text-white shrink-0 ${
-                          applied ? 'opacity-60 cursor-default' : 'cursor-pointer'
-                        }`}
-                      >
-                        {applied ? 'İstək göndərildi' : 'İstək at'}
-                      </button>
+                      c.ownerId === currentPlayerId ? (
+                        <button
+                          type="button"
+                          onClick={() => onApplyClan(c)}
+                          className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shrink-0 cursor-pointer"
+                        >
+                          Klana gir
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={applied}
+                          onClick={() => onApplyClan(c)}
+                          className={`mc-btn rounded-lg px-3 py-1.5 text-xs font-semibold text-white shrink-0 ${
+                            applied ? 'opacity-60 cursor-default' : 'cursor-pointer'
+                          }`}
+                        >
+                          {applied ? 'İstək göndərildi' : 'İstək at'}
+                        </button>
+                      )
                     ) : isMine ? (
                       <span className="text-[11px] font-semibold text-emerald-300 shrink-0">Sizin klan</span>
                     ) : null}

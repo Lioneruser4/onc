@@ -1,4 +1,4 @@
-import { isTouchDevice } from './telegram';
+import { isTouchDevice, syncTelegramSafeArea } from './telegram';
 
 // Force sideways (landscape) play on phones when the OS blocks orientation lock.
 // The whole app root is rotated 90deg with CSS; touch coordinates are mapped back.
@@ -14,9 +14,13 @@ export function applyScreenRotation(): void {
   if (!root) return;
   const portrait = window.innerHeight > window.innerWidth;
   const next = isTouchDevice() && portrait;
-  if (next === forcedLandscape) return;
+  if (next === forcedLandscape) {
+    syncTelegramSafeArea();
+    return;
+  }
   forcedLandscape = next;
   root.classList.toggle('force-landscape', next);
+  syncTelegramSafeArea();
   window.dispatchEvent(new Event('screenrotationchange'));
 }
 

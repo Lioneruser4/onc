@@ -218,6 +218,9 @@ export class VoxelEngine {
   private readonly flagSprites = new Map<string, THREE.Sprite>();
   private readonly mineHits = new Map<string, number>();
   private pickaxeTier: ToolTier = 0;
+  private ownerMode = false;
+  private ownerOneHit = true;
+  private ownerFly = false;
   private swordTier: ToolTier = 0;
 
   // Pre-allocated math helpers (zero GC inside animation loop)
@@ -887,7 +890,8 @@ export class VoxelEngine {
     let nz = 0;
     let dist = 0;
 
-    for (let i = 0; i < 64 && dist <= REACH_DISTANCE; i++) {
+    const maxReach = this.ownerMode ? 6.5 : REACH_DISTANCE;
+    for (let i = 0; i < 64 && dist <= maxReach; i++) {
       const id = this.world.getBlock(x, y, z);
       if (id !== BLOCK_ID.AIR) {
         return { x, y, z, nx, ny, nz, blockId: id };
@@ -1008,11 +1012,21 @@ export class VoxelEngine {
     this.vel.x = (moveX * cosY + moveZ * sinY) * speed;
     this.vel.z = (-moveX * sinY + moveZ * cosY) * speed;
 
-    this.vel.y -= GRAVITY * dt;
-    if (this.vel.y < -38) this.vel.y = -38;
-    if (!this.controlsSuspended && (this.keys.has('Space') || this.mobileJump) && this.grounded) {
-      this.vel.y = JUMP_VEL;
+    if (this.ownerMode && this.ownerFly) {
+      let vy = 0;
+      if (!this.controlsSuspended) {
+        if (this.keys.has('Space') || this.mobileJump) vy += 8.5;
+        if (this.keys.has('ShiftLeft') || this.keys.has('KeyC')) vy -= 8.5;
+      }
+      this.vel.y = vy;
       this.grounded = false;
+    } else {
+      this.vel.y -= GRAVITY * dt;
+      if (this.vel.y < -38) this.vel.y = -38;
+      if (!this.controlsSuspended && (this.keys.has('Space') || this.mobileJump) && this.grounded) {
+        this.vel.y = JUMP_VEL;
+        this.grounded = false;
+      }
     }
 
     const nextX = Math.max(WORLD_MIN_X + 1, Math.min(WORLD_MAX_X, this.pos.x + this.vel.x * dt));
@@ -1086,7 +1100,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = 2.6;
+    let bestDist = this.ownerMode ? 10.5 : 7.8;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {
@@ -1097,7 +1111,7 @@ export class VoxelEngine {
       const dist = Math.hypot(tx, ty, tz);
       if (dist > bestDist || dist < 0.05) return;
       const dot = (tx * this.camForward.x + ty * this.camForward.y + tz * this.camForward.z) / dist;
-      if (dot > 0.78) {
+      if (dot > 0.68) {
         bestDist = dist;
         best = { socketId, playerId: rp.playerId, name: rp.name };
       }
@@ -1108,6 +1122,39 @@ export class VoxelEngine {
   public setToolTiers(pickaxeTier: ToolTier, swordTier: ToolTier): void {
     this.pickaxeTier = pickaxeTier;
     this.swordTier = swordTier;
+  }
+
+  public setOwnerMode(enabled: boolean): void {
+    this.ownerMode = enabled;
+    if (!enabled) this.ownerFly = false;
+  }
+
+  public setOwnerOneHit(enabled: boolean): void {
+    this.ownerOneHit = enabled;
+  }
+
+  public setOwnerFly(enabled: boolean): void {
+    this.ownerFly = this.ownerMode && enabled;
+  }
+
+  public teleportTo(x: number, y: number, z: number): void {
+    this.pos.set(
+      Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, x)),
+      Math.max(1.5, Math.min(CHUNK_HEIGHT + 2, y)),
+      Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, z)),
+    );
+    this.vel.set(0, 0, 0);
+    this.grounded = false;
+  }
+
+  public getRemotePlayerPosition(socketId: string): { x: number; y: number; z: number } | null {
+    const rp = this.remotePlayers.get(socketId);
+    if (!rp) return null;
+    return {
+      x: rp.avatar.root.position.x,
+      y: rp.avatar.root.position.y,
+      z: rp.avatar.root.position.z,
+    };
   }
 
   public upsertSignSprite(sign: SignRecord): void {
@@ -1191,7 +1238,7 @@ export class VoxelEngine {
     ctx.font = 'bold 34px "DM Sans", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(flag.clanName ? `[${flag.clanName.toUpperCase()}]` : 'KLAN', 128, 48);
+    ctx.fillText(flag.clanName || 'Klan', 128, 48);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -1227,42 +1274,47 @@ export class VoxelEngine {
     const hit = this.currentTarget ?? this.raycastVoxel();
     if (!hit) return;
     const def = BLOCKS[hit.blockId];
-    if (def?.unbreakable) {
-      sfx.playPickaxeClink(false);
-      return;
-    }
-
-    // Locked door requires expensive Gold or Diamond Sword!
-    if (def?.requiresSwordTier && this.swordTier < def.requiresSwordTier) {
-      sfx.playLocked();
-      this.callbacks.onMineDenied?.('Kilitli qapını yalnız Qızıl / Almaz Qılınc qırır!');
-      return;
-    }
-
-    // Stone & Ores require Iron+ / Gold+ Pickaxe (cannot break with starter wood pickaxe!)
-    if (def?.minPickaxeTier && this.pickaxeTier < def.minPickaxeTier) {
-      sfx.playPickaxeClink(false);
-      this.callbacks.onMineDenied?.(
-        def.minPickaxeTier >= 2
-          ? 'Qızıl mədəni üçün Qızıl və ya Almaz Kazma al!'
-          : 'Daş qırmaq üçün Marketdən Dəmir Kazma al!',
-      );
-      return;
-    }
-
-    // Multi-hit hardness (Minecraft-like mining feel!)
     const hitKey = `${hit.x},${hit.y},${hit.z}`;
-    const baseHard = def?.hardness ?? 1;
-    const speedBonus = def?.minPickaxeTier ? this.pickaxeTier : def?.requiresSwordTier ? Math.max(0, this.swordTier - 1) : 0;
-    const needed = Math.max(1, baseHard - speedBonus);
-    if (needed > 1) {
-      const prevHits = (this.mineHits.get(hitKey) ?? 0) + 1;
-      if (prevHits < needed) {
-        this.mineHits.set(hitKey, prevHits);
-        sfx.playPickaxeClink(true);
-        this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
+    const instantOwnerBreak = this.ownerMode && this.ownerOneHit;
+    if (!instantOwnerBreak) {
+      if (def?.unbreakable) {
+        sfx.playPickaxeClink(false);
         return;
       }
+
+      // Locked door requires expensive Gold or Diamond Sword!
+      if (def?.requiresSwordTier && this.swordTier < def.requiresSwordTier) {
+        sfx.playLocked();
+        this.callbacks.onMineDenied?.('Kilitli qapını yalnız Qızıl / Almaz Qılınc qırır!');
+        return;
+      }
+
+      // Stone & Ores require Iron+ / Gold+ Pickaxe (cannot break with starter wood pickaxe!)
+      if (def?.minPickaxeTier && this.pickaxeTier < def.minPickaxeTier) {
+        sfx.playPickaxeClink(false);
+        this.callbacks.onMineDenied?.(
+          def.minPickaxeTier >= 2
+            ? 'Qızıl mədəni üçün Qızıl və ya Almaz Kazma al!'
+            : 'Daş qırmaq üçün Marketdən Dəmir Kazma al!',
+        );
+        return;
+      }
+
+      // Multi-hit hardness (Minecraft-like mining feel!)
+      const baseHard = def?.hardness ?? 1;
+      const speedBonus = def?.minPickaxeTier ? this.pickaxeTier : def?.requiresSwordTier ? Math.max(0, this.swordTier - 1) : 0;
+      const needed = Math.max(1, baseHard - speedBonus);
+      if (needed > 1) {
+        const prevHits = (this.mineHits.get(hitKey) ?? 0) + 1;
+        if (prevHits < needed) {
+          this.mineHits.set(hitKey, prevHits);
+          sfx.playPickaxeClink(true);
+          this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
+          return;
+        }
+        this.mineHits.delete(hitKey);
+      }
+    } else {
       this.mineHits.delete(hitKey);
     }
 
@@ -1388,12 +1440,15 @@ export class VoxelEngine {
         entry.clanName = p.clanName;
         entry.avatar.updateNameTag(p.clanName, p.name, p.speaking);
       }
-      entry.targetPos.set(p.x, p.y, p.z);
-      entry.velocity.set(0, 0, 0);
-      entry.lastMoveAt = performance.now();
-      entry.targetYaw = p.yaw;
-      entry.targetPitch = p.pitch;
-      entry.moving = p.moving;
+      // Do NOT snap backward on stale periodic player:sync packets when fresh move packets are flowing
+      if (performance.now() - entry.lastMoveAt > 900) {
+        entry.targetPos.set(p.x, p.y, p.z);
+        entry.velocity.set(0, 0, 0);
+        entry.lastMoveAt = performance.now();
+        entry.targetYaw = p.yaw;
+        entry.targetPitch = p.pitch;
+        entry.moving = p.moving;
+      }
       entry.speaking = p.speaking;
       if (skinKey !== entry.skinKey) {
         entry.skinKey = skinKey;
@@ -2005,8 +2060,8 @@ export class VoxelEngine {
     this.updatePhysics(dt);
     this.updateParticles(dt);
 
-    // Smooth remote player avatar interpolation & 1000-player distance cap (nearest 24 within 56 blocks)
-    const lerpK = 1 - Math.exp(-dt * 22);
+    // Smooth remote player avatar interpolation & distance cap
+    const lerpK = 1 - Math.exp(-dt * 28);
     const nowMs = performance.now();
     const px = this.pos.x;
     const pz = this.pos.z;
@@ -2033,8 +2088,8 @@ export class VoxelEngine {
         continue;
       }
       rp.avatar.root.visible = true;
-      // Extrapolate slightly ahead so remote players never look delayed
-      const age = Math.min(0.16, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
+      // Tight extrapolation keeps moving opponents responsive without rubber-banding
+      const age = Math.min(0.10, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
       this.remotePredict.set(
         rp.targetPos.x + rp.velocity.x * age,
         rp.targetPos.y + rp.velocity.y * age,

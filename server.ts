@@ -12,6 +12,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+const OWNER_PLAYER_ID = 'tg_976640409';
 const KEEP_ALIVE_URL = process.env.KEEP_ALIVE_URL || 'https://onc-h4wi.onrender.com/api/health';
 // Keep in sync with src/voxel/worldData.ts (192 x 192 chunks = 3072 x 3072 blocks)
 const WORLD_MIN = -1536;
@@ -24,6 +25,8 @@ interface PlayerState {
   clanName: string;
   skin: string;
   hp: number;
+  deadUntil?: number;
+  godMode?: boolean;
   lastHitAt: number;
   x: number;
   y: number;
@@ -179,6 +182,7 @@ async function startServer() {
           clanName,
           skin,
           hp: 100,
+          godMode: playerId === OWNER_PLAYER_ID,
           lastHitAt: 0,
           armorTier: 0,
           x: spawnX,
@@ -279,8 +283,8 @@ async function startServer() {
           moving: p.moving,
           speaking: p.speaking,
         };
-        // Broadcast to everyone (few players, cheap) so no one is ever invisible
-        socket.broadcast.emit('player:moved', movePayload);
+        // Volatile broadcast prevents stale movement queues from freezing backgrounded clients on resume
+        socket.broadcast.volatile.emit('player:moved', movePayload);
       },
     );
 
@@ -300,11 +304,14 @@ async function startServer() {
       const targetId = sanitizeText(payload?.targetSocketId, 64);
       const victim = players.get(targetId);
       if (!attacker || !victim || victim.socketId === attacker.socketId) return;
+      if (victim.playerId === OWNER_PLAYER_ID && victim.godMode) return;
 
       const now = Date.now();
-      if (now - victim.lastHitAt < 320) return;
+      if (victim.deadUntil && now < victim.deadUntil) return;
+      if (now - victim.lastHitAt < 260) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
-      if (dist > 3.2) return;
+      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 11.5 : 8.8;
+      if (dist > maxAttackDist) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));
       const armorMult = [1, 0.8, 0.6, 0.4][victim.armorTier] ?? 1;
@@ -331,22 +338,46 @@ async function startServer() {
       });
 
       if (victim.hp <= 0) {
-        victim.hp = 100;
-        const aTag = attacker.clanName ? `[${attacker.clanName}] ` : '';
-        const vTag = victim.clanName ? `[${victim.clanName}] ` : '';
+        victim.hp = 0;
+        victim.deadUntil = now + 2000;
+        io.emit('player:killed', {
+          socketId: victim.socketId,
+          playerId: victim.playerId,
+          victimName: victim.name,
+          killerName: attacker.name,
+        });
+        const aTag = attacker.clanName ? `${attacker.clanName} ` : '';
+        const vTag = victim.clanName ? `${victim.clanName} ` : '';
         const msg: ChatMessage = {
           id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
           senderId: 'system',
           senderName: 'Sistem',
           clanName: '',
-          text: `${aTag}${attacker.name} → ${vTag}${victim.name} (KO!)`,
+          text: `${vTag}${victim.name}, ${aTag}${attacker.name} tərəfindən öldürüldü`,
           system: true,
           ts: now,
         };
         chatHistory.push(msg);
         if (chatHistory.length > 50) chatHistory.shift();
         io.emit('chat:msg', msg);
+
+        // Fallback respawn HP reset in case victim's client was backgrounded
+        const victimSid = victim.socketId;
+        setTimeout(() => {
+          const cur = players.get(victimSid);
+          if (cur && cur.hp <= 0) {
+            cur.hp = 100;
+            cur.deadUntil = 0;
+          }
+        }, 2000);
       }
+    });
+
+    socket.on('player:respawn', () => {
+      const p = players.get(socket.id);
+      if (!p) return;
+      p.hp = 100;
+      p.deadUntil = 0;
     });
 
     socket.on('player:heal', (payload: { amount?: number }) => {
@@ -354,6 +385,35 @@ async function startServer() {
       if (!p) return;
       const amt = Math.min(20, Math.max(0, Math.round(Number(payload?.amount || 0))));
       p.hp = Math.min(100, p.hp + amt);
+    });
+
+    // Owner-only administrative actions (strictly verified by Telegram playerId)
+    socket.on('owner:god_mode', (payload: { enabled?: boolean }) => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      p.godMode = Boolean(payload?.enabled);
+      if (p.godMode) p.hp = 100;
+    });
+
+    socket.on('owner:heal_all', () => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      players.forEach((pl, sid) => {
+        pl.hp = 100;
+        io.to(sid).emit('player:healed', { hp: 100 });
+      });
+    });
+
+    socket.on('owner:kick', (payload: { targetSocketId?: string }) => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      const targetId = sanitizeText(payload?.targetSocketId, 64);
+      if (!targetId || targetId === socket.id) return;
+      const targetSocket = io.sockets.sockets.get(targetId);
+      if (targetSocket) {
+        targetSocket.emit('owner:kicked', { reason: 'Oyun sahibi tərəfindən çıxarıldınız.' });
+        targetSocket.disconnect(true);
+      }
     });
 
     // Fruit respawn after 5-10 minutes
@@ -478,22 +538,6 @@ async function startServer() {
           });
         }
       });
-
-      if (kind === 'bed_destroyed') {
-        const tag = attacker.clanName ? `[${attacker.clanName}] ` : '';
-        const msg: ChatMessage = {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          senderId: 'system',
-          senderName: 'Sistem',
-          clanName: '',
-          text: `${tag}${attacker.name} bir oyunçunun yatağını dağıtdı!`,
-          system: true,
-          ts: Date.now(),
-        };
-        chatHistory.push(msg);
-        if (chatHistory.length > 50) chatHistory.shift();
-        io.emit('chat:msg', msg);
-      }
     });
 
     // Shared chest sync: any player can deposit or withdraw
@@ -611,7 +655,7 @@ async function startServer() {
     });
   });
 
-  // Periodic full player sync so a missed packet never leaves someone invisible
+  // Periodic full player sync (3s) so missed packets heal without causing jitter
   setInterval(() => {
     if (players.size === 0) return;
     const all = Array.from(players.values());
@@ -619,7 +663,7 @@ async function startServer() {
       const others = all.filter((o) => o.socketId !== p.socketId);
       io.to(p.socketId).emit('player:sync', { players: others, onlineCount: players.size });
     });
-  }, 1500);
+  }, 3000);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
