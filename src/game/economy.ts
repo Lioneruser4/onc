@@ -28,15 +28,15 @@ export interface ItemMeta {
 }
 
 export const ITEMS: Record<ItemId, ItemMeta> = {
-  silver: { id: 'silver', name: 'Gümüş', sellPrice: 12, maxStack: 99, color: '#cbd5e1', emoji: 'Ag' },
-  gold: { id: 'gold', name: 'Qızıl', sellPrice: 30, maxStack: 99, color: '#facc15', emoji: 'Au' },
+  silver: { id: 'silver', name: 'Gümüş', sellPrice: 5, maxStack: 99, color: '#cbd5e1', emoji: 'Ag' },
+  gold: { id: 'gold', name: 'Qızıl', sellPrice: 12, maxStack: 99, color: '#facc15', emoji: 'Au' },
   clan_flag: { id: 'clan_flag', name: 'Klan Bayrağı', sellPrice: 0, maxStack: 16, color: '#ef4444', emoji: '🚩' },
   chest: { id: 'chest', name: 'Sandıq', sellPrice: 0, maxStack: 16, color: '#b47b34', emoji: '📦' },
   locked_door: { id: 'locked_door', name: 'Kilitli Qapı', sellPrice: 0, maxStack: 16, color: '#64748b', emoji: '🔒' },
   sign: { id: 'sign', name: 'Tabela', sellPrice: 0, maxStack: 16, color: '#c79856', emoji: '🪧' },
-  wheat: { id: 'wheat', name: 'Buğda', sellPrice: 18, maxStack: 99, color: '#d9b643', emoji: '🌾' },
-  carrot: { id: 'carrot', name: 'Kök', sellPrice: 24, maxStack: 99, color: '#e8782a', emoji: '🥕' },
-  potato: { id: 'potato', name: 'Kartof', sellPrice: 30, maxStack: 99, color: '#a78058', emoji: '🥔' },
+  wheat: { id: 'wheat', name: 'Buğda', sellPrice: 6, maxStack: 99, color: '#d9b643', emoji: '🌾' },
+  carrot: { id: 'carrot', name: 'Kök', sellPrice: 8, maxStack: 99, color: '#e8782a', emoji: '🥕' },
+  potato: { id: 'potato', name: 'Kartof', sellPrice: 10, maxStack: 99, color: '#a78058', emoji: '🥔' },
 };
 
 export interface ShopProduct {
@@ -53,18 +53,18 @@ export interface ShopProduct {
 
 // Ordered from cheap to expensive (Minecraft-like progression)
 export const SHOP_CATALOG: ShopProduct[] = [
-  { id: 'iron_pick', kind: 'pickaxe', tier: 1, name: 'Dəmir Kazma', desc: 'Daş və gümüş qırır', price: 40, color: '#cbd5e1' },
-  { id: 'leather_armor', kind: 'armor', tier: 1, name: 'Dəri Zireh', desc: '-20% zərər azaldır', price: 50, color: '#a16207' },
-  { id: 'iron_sword', kind: 'sword', tier: 1, name: 'Dəmir Qılınc', desc: '20 zərbə gücü', price: 60, color: '#e2e8f0' },
-  { id: 'gold_pick', kind: 'pickaxe', tier: 2, name: 'Qızıl Kazma', desc: 'Sürətli + qızıl mədəni', price: 140, color: '#facc15' },
-  { id: 'iron_armor', kind: 'armor', tier: 2, name: 'Dəmir Zireh', desc: '-40% zərər azaldır', price: 160, color: '#94a3b8' },
-  { id: 'gold_sword', kind: 'sword', tier: 2, name: 'Qızıl Qılınc', desc: '32 güc • kilitli qapı qırır', price: 175, color: '#eab308' },
-  { id: 'diamond_pick', kind: 'pickaxe', tier: 3, name: 'Almaz Kazma', desc: 'Ən sürətli qazma!', price: 320, color: '#38bdf8' },
-  { id: 'diamond_armor', kind: 'armor', tier: 3, name: 'Almaz Zireh', desc: '-60% zərər azaldır', price: 360, color: '#22d3ee' },
-  { id: 'diamond_sword', kind: 'sword', tier: 3, name: 'Almaz Qılınc', desc: '48 güc • qapını 3 zərbədə qırır', price: 380, color: '#0ea5e9' },
-  { id: 'buy_chest', kind: 'item', itemId: 'chest', qty: 1, name: 'Sandıq (20 yer)', desc: 'Əşyaları qalıcı saxlayır', price: 25, color: '#b47b34' },
-  { id: 'buy_door', kind: 'item', itemId: 'locked_door', qty: 1, name: 'Kilitli Qapı', desc: 'Bahalı qılıncla qırılır', price: 35, color: '#64748b' },
-  { id: 'buy_sign', kind: 'item', itemId: 'sign', qty: 1, name: 'Tabela (Yazı)', desc: 'Girişə rəngli yazı qoy', price: 15, color: '#c79856' },
+  { id: 'iron_pick', kind: 'pickaxe', tier: 1, name: 'Dəmir Kazma', desc: 'Daş və gümüş qırır', price: 85, color: '#cbd5e1' },
+  { id: 'leather_armor', kind: 'armor', tier: 1, name: 'Dəri Zireh', desc: '-20% zərər azaldır', price: 110, color: '#a16207' },
+  { id: 'iron_sword', kind: 'sword', tier: 1, name: 'Dəmir Qılınc', desc: '20 zərbə gücü', price: 160, color: '#e2e8f0' },
+  { id: 'gold_pick', kind: 'pickaxe', tier: 2, name: 'Qızıl Kazma', desc: 'Sürətli + qızıl mədəni', price: 320, color: '#facc15' },
+  { id: 'iron_armor', kind: 'armor', tier: 2, name: 'Dəmir Zireh', desc: '-40% zərər azaldır', price: 360, color: '#94a3b8' },
+  { id: 'gold_sword', kind: 'sword', tier: 2, name: 'Qızıl Qılınc', desc: '32 güc • kilitli qapı qırır', price: 950, color: '#eab308' },
+  { id: 'diamond_pick', kind: 'pickaxe', tier: 3, name: 'Almaz Kazma', desc: 'Ən sürətli qazma!', price: 850, color: '#38bdf8' },
+  { id: 'diamond_armor', kind: 'armor', tier: 3, name: 'Almaz Zireh', desc: '-60% zərər azaldır', price: 1200, color: '#22d3ee' },
+  { id: 'diamond_sword', kind: 'sword', tier: 3, name: 'Almaz Qılınc', desc: '48 güc • qapını 3 zərbədə qırır', price: 2500, color: '#0ea5e9' },
+  { id: 'buy_chest', kind: 'item', itemId: 'chest', qty: 1, name: 'Sandıq (20 yer)', desc: 'Əşyaları qalıcı saxlayır', price: 40, color: '#b47b34' },
+  { id: 'buy_door', kind: 'item', itemId: 'locked_door', qty: 1, name: 'Kilitli Qapı', desc: 'Bahalı qılıncla qırılır', price: 65, color: '#64748b' },
+  { id: 'buy_sign', kind: 'item', itemId: 'sign', qty: 1, name: 'Tabela (Yazı)', desc: 'Girişə rəngli yazı qoy', price: 25, color: '#c79856' },
 ];
 
 export interface PlayerEconomy {
@@ -76,7 +76,7 @@ export interface PlayerEconomy {
 }
 
 export const DEFAULT_ECONOMY: PlayerEconomy = {
-  coins: 50, // Friendly starter purse so players can try the market right away!
+  coins: 25, // Modest starter purse so progression feels earned
   pickaxeTier: 0, // Starter wood pickaxe (cannot break stone!)
   swordTier: 0, // Starter wood axe (10 dmg)
   armorTier: 0,
@@ -126,26 +126,63 @@ const CHESTS_KEY = 'craftworld_chests_v1';
 const SIGNS_KEY = 'craftworld_signs_v1';
 const FLAGS_KEY = 'craftworld_flags_v1';
 
-export function loadEconomy(): PlayerEconomy {
+export function serializeEconomy(e: PlayerEconomy): string {
+  return JSON.stringify({
+    c: Math.max(0, Math.floor(e.coins)),
+    p: e.pickaxeTier,
+    s: e.swordTier,
+    a: e.armorTier,
+    b: e.bag,
+  });
+}
+
+export function parseEconomy(raw: string | undefined | null): PlayerEconomy | null {
+  if (!raw || typeof raw !== 'string') return null;
   try {
-    const raw = window.localStorage.getItem(ECON_KEY);
-    if (!raw) return structuredClone(DEFAULT_ECONOMY);
-    const p = JSON.parse(raw) as Partial<PlayerEconomy>;
-    return {
-      coins: typeof p.coins === 'number' ? Math.max(0, Math.floor(p.coins)) : 50,
-      pickaxeTier: (p.pickaxeTier ?? 0) as ToolTier,
-      swordTier: (p.swordTier ?? 0) as ToolTier,
-      armorTier: (p.armorTier ?? 0) as ToolTier,
-      bag: { ...DEFAULT_ECONOMY.bag, ...(p.bag || {}) },
+    const parsed = JSON.parse(raw) as {
+      c?: number;
+      coins?: number;
+      p?: number;
+      pickaxeTier?: number;
+      s?: number;
+      swordTier?: number;
+      a?: number;
+      armorTier?: number;
+      b?: Partial<Record<ItemId, number>>;
+      bag?: Partial<Record<ItemId, number>>;
     };
+    const coins = typeof parsed.c === 'number' ? parsed.c : parsed.coins;
+    const pick = (parsed.p ?? parsed.pickaxeTier ?? 0) as ToolTier;
+    const sword = (parsed.s ?? parsed.swordTier ?? 0) as ToolTier;
+    const armor = (parsed.a ?? parsed.armorTier ?? 0) as ToolTier;
+    const bagSrc = parsed.b ?? parsed.bag ?? {};
+    return {
+      coins: typeof coins === 'number' && Number.isFinite(coins) ? Math.max(0, Math.floor(coins)) : 50,
+      pickaxeTier: Math.max(0, Math.min(3, Math.round(pick))) as ToolTier,
+      swordTier: Math.max(0, Math.min(3, Math.round(sword))) as ToolTier,
+      armorTier: Math.max(0, Math.min(3, Math.round(armor))) as ToolTier,
+      bag: { ...DEFAULT_ECONOMY.bag, ...bagSrc },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function loadEconomy(playerId?: string): PlayerEconomy {
+  try {
+    const key = playerId ? `${ECON_KEY}_${playerId}` : ECON_KEY;
+    const raw = window.localStorage.getItem(key) ?? (playerId ? null : window.localStorage.getItem(ECON_KEY));
+    if (!raw) return structuredClone(DEFAULT_ECONOMY);
+    return parseEconomy(raw) ?? structuredClone(DEFAULT_ECONOMY);
   } catch {
     return structuredClone(DEFAULT_ECONOMY);
   }
 }
 
-export function saveEconomy(e: PlayerEconomy): void {
+export function saveEconomy(e: PlayerEconomy, playerId?: string): void {
   try {
-    window.localStorage.setItem(ECON_KEY, JSON.stringify(e));
+    const key = playerId ? `${ECON_KEY}_${playerId}` : ECON_KEY;
+    window.localStorage.setItem(key, JSON.stringify(e));
   } catch {
     // Ignore storage errors
   }

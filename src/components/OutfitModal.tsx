@@ -67,7 +67,7 @@ export function OutfitModal({ colors, playerName, clanName, onChange, onSaveAndC
           <div className="flex flex-col items-center justify-center rounded-xl bg-gradient-to-b from-sky-900/45 to-slate-900/75 border border-white/10 py-5 px-3 select-none">
             {clanName && (
               <div className="text-[11px] font-extrabold text-red-400 tracking-wide">
-                [{clanName.toUpperCase()}]
+                {clanName}
               </div>
             )}
             <div className="text-xs font-bold text-white mb-3">{playerName}</div>

@@ -4,6 +4,7 @@ import { BLOCK_ID, BLOCKS, isOpaqueBlock, isSolidBlock, type BlockId } from './b
 import { getAtlasBundle } from './atlas';
 import { buildChunkGeometry } from './mesher';
 import { MinecraftAvatar, parseAvatarColors, type AvatarColors } from './avatar';
+import { buildToolMesh, disposeToolMesh, type ToolKind } from './tools';
 import {
   CHUNK_HEIGHT,
   CHUNK_SIZE,
@@ -207,9 +208,14 @@ export class VoxelEngine {
   private localClan = '';
   private thirdPerson = false;
   private readonly handGroup = new THREE.Group();
-  private readonly handBlock: THREE.Mesh;
+  private heldToolMesh: THREE.Group;
+  private activeToolKey = 'axe:0';
+  private preferredToolKind: ToolKind = 'axe';
   private handSwing = 0;
   private handBob = 0;
+  private lastSentMoving = false;
+  private lastSentYaw = 0;
+  private lastSentY = 0;
 
   // Remote multiplayer Minecraft avatars
   private readonly remotePlayers = new Map<string, RemotePlayerEntry>();
@@ -218,6 +224,9 @@ export class VoxelEngine {
   private readonly flagSprites = new Map<string, THREE.Sprite>();
   private readonly mineHits = new Map<string, number>();
   private pickaxeTier: ToolTier = 0;
+  private ownerMode = false;
+  private ownerOneHit = true;
+  private ownerFly = false;
   private swordTier: ToolTier = 0;
 
   // Pre-allocated math helpers (zero GC inside animation loop)
@@ -278,6 +287,7 @@ export class VoxelEngine {
   private renderScale = 1;
   private lowFpsStreak = 0;
   private readonly nearbyLights: Array<{ src: LightSourcePos; distSq: number }> = [];
+  private readonly onViewportResize = (): void => this.handleResize();
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks, initialIdentity?: { playerId: string; name: string; clanName: string }) {
     this.container = container;
@@ -379,24 +389,11 @@ export class VoxelEngine {
     this.localAvatar.root.visible = false;
     this.scene.add(this.localAvatar.root);
 
-    // First-person 3D Minecraft Axe held in right hand (everyone carries an axe!)
-    const hbGeo = new THREE.BoxGeometry(0.06, 0.56, 0.06);
-    const hbMat = new THREE.MeshLambertMaterial({ color: 0x7c532d });
-    this.handBlock = new THREE.Mesh(hbGeo, hbMat);
-    const axeHead = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.22, 0.26),
-      new THREE.MeshLambertMaterial({ color: 0xcbd5e1 }),
-    );
-    axeHead.position.set(0, 0.22, -0.1);
-    const axeBlade = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.18, 0.08),
-      new THREE.MeshLambertMaterial({ color: 0xf1f5f9 }),
-    );
-    axeBlade.position.set(0, 0.2, -0.24);
-    this.handBlock.add(axeHead, axeBlade);
-    this.handBlock.position.set(0.46, -0.34, -0.62);
-    this.handBlock.rotation.set(0.28, 0.42, -0.18);
-    this.handGroup.add(this.handBlock);
+    // First-person tiered 3D Minecraft tool (Pickaxe / Sword / Axe from tools.ts)
+    this.heldToolMesh = buildToolMesh('axe', 0);
+    this.heldToolMesh.position.set(0.46, -0.34, -0.62);
+    this.heldToolMesh.rotation.set(0.28, 0.42, -0.18);
+    this.handGroup.add(this.heldToolMesh);
     this.camera.add(this.handGroup);
     this.scene.add(this.camera);
 
@@ -416,6 +413,10 @@ export class VoxelEngine {
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
+    window.addEventListener('resize', this.onViewportResize);
+    window.addEventListener('orientationchange', this.onViewportResize);
+    document.addEventListener('fullscreenchange', this.onViewportResize);
+    window.visualViewport?.addEventListener('resize', this.onViewportResize);
     this.bindEvents();
 
     this.lastTime = performance.now();
@@ -887,7 +888,8 @@ export class VoxelEngine {
     let nz = 0;
     let dist = 0;
 
-    for (let i = 0; i < 64 && dist <= REACH_DISTANCE; i++) {
+    const maxReach = this.ownerMode ? 6.5 : REACH_DISTANCE;
+    for (let i = 0; i < 64 && dist <= maxReach; i++) {
       const id = this.world.getBlock(x, y, z);
       if (id !== BLOCK_ID.AIR) {
         return { x, y, z, nx, ny, nz, blockId: id };
@@ -1008,11 +1010,21 @@ export class VoxelEngine {
     this.vel.x = (moveX * cosY + moveZ * sinY) * speed;
     this.vel.z = (-moveX * sinY + moveZ * cosY) * speed;
 
-    this.vel.y -= GRAVITY * dt;
-    if (this.vel.y < -38) this.vel.y = -38;
-    if (!this.controlsSuspended && (this.keys.has('Space') || this.mobileJump) && this.grounded) {
-      this.vel.y = JUMP_VEL;
+    if (this.ownerMode && this.ownerFly) {
+      let vy = 0;
+      if (!this.controlsSuspended) {
+        if (this.keys.has('Space') || this.mobileJump) vy += 8.5;
+        if (this.keys.has('ShiftLeft') || this.keys.has('KeyC')) vy -= 8.5;
+      }
+      this.vel.y = vy;
       this.grounded = false;
+    } else {
+      this.vel.y -= GRAVITY * dt;
+      if (this.vel.y < -38) this.vel.y = -38;
+      if (!this.controlsSuspended && (this.keys.has('Space') || this.mobileJump) && this.grounded) {
+        this.vel.y = JUMP_VEL;
+        this.grounded = false;
+      }
     }
 
     const nextX = Math.max(WORLD_MIN_X + 1, Math.min(WORLD_MAX_X, this.pos.x + this.vel.x * dt));
@@ -1057,8 +1069,8 @@ export class VoxelEngine {
       swingZ = Math.sin(p * Math.PI) * 0.14;
     }
     this.handGroup.visible = !this.thirdPerson;
-    this.handBlock.position.set(0.46 + bobX, -0.36 + bobY, -0.62 - swingZ);
-    this.handBlock.rotation.set(0.28 - swingRot, 0.58, -0.14 + swingRot * 0.4);
+    this.heldToolMesh.position.set(0.46 + bobX, -0.36 + bobY, -0.62 - swingZ);
+    this.heldToolMesh.rotation.set(0.28 - swingRot, 0.58, -0.14 + swingRot * 0.4);
 
     this.updateCameraTransform();
   }
@@ -1086,7 +1098,7 @@ export class VoxelEngine {
     const ox = this.pos.x;
     const oy = this.pos.y + EYE_OFFSET;
     const oz = this.pos.z;
-    let bestDist = 2.2;
+    let bestDist = this.ownerMode ? 22.0 : 2.2;
     let best: { socketId: string; playerId: string; name: string } | null = null;
 
     this.remotePlayers.forEach((rp, socketId) => {
@@ -1097,7 +1109,7 @@ export class VoxelEngine {
       const dist = Math.hypot(tx, ty, tz);
       if (dist > bestDist || dist < 0.05) return;
       const dot = (tx * this.camForward.x + ty * this.camForward.y + tz * this.camForward.z) / dist;
-      if (dot > 0.78) {
+      if (dot > 0.62) {
         bestDist = dist;
         best = { socketId, playerId: rp.playerId, name: rp.name };
       }
@@ -1105,9 +1117,65 @@ export class VoxelEngine {
     return best;
   }
 
+  private applyHeldTool(kind: ToolKind, tier: ToolTier): void {
+    const key = `${kind}:${tier}`;
+    if (key === this.activeToolKey) return;
+    this.activeToolKey = key;
+    this.handGroup.remove(this.heldToolMesh);
+    disposeToolMesh(this.heldToolMesh);
+    this.heldToolMesh = buildToolMesh(kind, tier);
+    this.heldToolMesh.position.set(0.46, -0.34, -0.62);
+    this.heldToolMesh.rotation.set(0.28, 0.42, -0.18);
+    this.handGroup.add(this.heldToolMesh);
+    this.localAvatar.setHeldTool(kind, tier);
+  }
+
   public setToolTiers(pickaxeTier: ToolTier, swordTier: ToolTier): void {
+    const swordUp = swordTier > this.swordTier;
+    const pickUp = pickaxeTier > this.pickaxeTier;
     this.pickaxeTier = pickaxeTier;
     this.swordTier = swordTier;
+    if (swordUp) this.preferredToolKind = 'sword';
+    else if (pickUp) this.preferredToolKind = 'pickaxe';
+    else if (pickaxeTier === 0 && swordTier === 0) this.preferredToolKind = 'axe';
+    else if (this.preferredToolKind === 'axe') {
+      this.preferredToolKind = swordTier >= pickaxeTier ? 'sword' : 'pickaxe';
+    }
+    const tier = this.preferredToolKind === 'sword' ? swordTier : pickaxeTier;
+    this.applyHeldTool(this.preferredToolKind, tier);
+  }
+
+  public setOwnerMode(enabled: boolean): void {
+    this.ownerMode = enabled;
+    if (!enabled) this.ownerFly = false;
+  }
+
+  public setOwnerOneHit(enabled: boolean): void {
+    this.ownerOneHit = enabled;
+  }
+
+  public setOwnerFly(enabled: boolean): void {
+    this.ownerFly = this.ownerMode && enabled;
+  }
+
+  public teleportTo(x: number, y: number, z: number): void {
+    this.pos.set(
+      Math.max(WORLD_MIN_X + 2, Math.min(WORLD_MAX_X - 2, x)),
+      Math.max(1.5, Math.min(CHUNK_HEIGHT + 2, y)),
+      Math.max(WORLD_MIN_Z + 2, Math.min(WORLD_MAX_Z - 2, z)),
+    );
+    this.vel.set(0, 0, 0);
+    this.grounded = false;
+  }
+
+  public getRemotePlayerPosition(socketId: string): { x: number; y: number; z: number } | null {
+    const rp = this.remotePlayers.get(socketId);
+    if (!rp) return null;
+    return {
+      x: rp.avatar.root.position.x,
+      y: rp.avatar.root.position.y,
+      z: rp.avatar.root.position.z,
+    };
   }
 
   public upsertSignSprite(sign: SignRecord): void {
@@ -1191,7 +1259,7 @@ export class VoxelEngine {
     ctx.font = 'bold 34px "DM Sans", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(flag.clanName ? `[${flag.clanName.toUpperCase()}]` : 'KLAN', 128, 48);
+    ctx.fillText(flag.clanName || 'Klan', 128, 48);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -1219,6 +1287,7 @@ export class VoxelEngine {
 
     const targetPlayer = this.findAttackablePlayer();
     if (targetPlayer) {
+      if (this.swordTier > 0) this.applyHeldTool('sword', this.swordTier);
       sfx.playHit();
       this.callbacks.onAttackPlayer?.(targetPlayer.socketId, targetPlayer.playerId, targetPlayer.name);
       return;
@@ -1226,44 +1295,49 @@ export class VoxelEngine {
 
     const hit = this.currentTarget ?? this.raycastVoxel();
     if (!hit) return;
+    if (this.pickaxeTier > 0) this.applyHeldTool('pickaxe', this.pickaxeTier);
     const def = BLOCKS[hit.blockId];
-    if (def?.unbreakable) {
-      sfx.playPickaxeClink(false);
-      return;
-    }
-
-    // Locked door requires expensive Gold or Diamond Sword!
-    if (def?.requiresSwordTier && this.swordTier < def.requiresSwordTier) {
-      sfx.playLocked();
-      this.callbacks.onMineDenied?.('Kilitli qapını yalnız Qızıl / Almaz Qılınc qırır!');
-      return;
-    }
-
-    // Stone & Ores require Iron+ / Gold+ Pickaxe (cannot break with starter wood pickaxe!)
-    if (def?.minPickaxeTier && this.pickaxeTier < def.minPickaxeTier) {
-      sfx.playPickaxeClink(false);
-      this.callbacks.onMineDenied?.(
-        def.minPickaxeTier >= 2
-          ? 'Qızıl mədəni üçün Qızıl və ya Almaz Kazma al!'
-          : 'Daş qırmaq üçün Marketdən Dəmir Kazma al!',
-      );
-      return;
-    }
-
-    // Multi-hit hardness (Minecraft-like mining feel!)
     const hitKey = `${hit.x},${hit.y},${hit.z}`;
-    const baseHard = def?.hardness ?? 1;
-    const speedBonus = def?.minPickaxeTier ? this.pickaxeTier : def?.requiresSwordTier ? Math.max(0, this.swordTier - 1) : 0;
-    const needed = Math.max(1, baseHard - speedBonus);
-    if (needed > 1) {
-      const prevHits = (this.mineHits.get(hitKey) ?? 0) + 1;
-      if (prevHits < needed) {
-        this.mineHits.set(hitKey, prevHits);
-        // Same soft break sound as grass for every partial mining hit
-        sfx.playBreak();
-        this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
+    const instantOwnerBreak = this.ownerMode && this.ownerOneHit;
+    if (!instantOwnerBreak) {
+      if (def?.unbreakable) {
+        sfx.playPickaxeClink(false);
         return;
       }
+
+      // Locked door requires expensive Gold or Diamond Sword!
+      if (def?.requiresSwordTier && this.swordTier < def.requiresSwordTier) {
+        sfx.playLocked();
+        this.callbacks.onMineDenied?.('Kilitli qapını yalnız Qızıl / Almaz Qılınc qırır!');
+        return;
+      }
+
+      // Stone & Ores require Iron+ / Gold+ Pickaxe (cannot break with starter wood pickaxe!)
+      if (def?.minPickaxeTier && this.pickaxeTier < def.minPickaxeTier) {
+        sfx.playPickaxeClink(false);
+        this.callbacks.onMineDenied?.(
+          def.minPickaxeTier >= 2
+            ? 'Qızıl mədəni üçün Qızıl və ya Almaz Kazma al!'
+            : 'Daş qırmaq üçün Marketdən Dəmir Kazma al!',
+        );
+        return;
+      }
+
+      // Multi-hit hardness (Minecraft-like mining feel!)
+      const baseHard = def?.hardness ?? 1;
+      const speedBonus = def?.minPickaxeTier ? this.pickaxeTier : def?.requiresSwordTier ? Math.max(0, this.swordTier - 1) : 0;
+      const needed = Math.max(1, baseHard - speedBonus);
+      if (needed > 1) {
+        const prevHits = (this.mineHits.get(hitKey) ?? 0) + 1;
+        if (prevHits < needed) {
+          this.mineHits.set(hitKey, prevHits);
+          sfx.playBreak();
+          this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
+          return;
+        }
+        this.mineHits.delete(hitKey);
+      }
+    } else {
       this.mineHits.delete(hitKey);
     }
 
@@ -1389,12 +1463,15 @@ export class VoxelEngine {
         entry.clanName = p.clanName;
         entry.avatar.updateNameTag(p.clanName, p.name, p.speaking);
       }
-      entry.targetPos.set(p.x, p.y, p.z);
-      entry.velocity.set(0, 0, 0);
-      entry.lastMoveAt = performance.now();
-      entry.targetYaw = p.yaw;
-      entry.targetPitch = p.pitch;
-      entry.moving = p.moving;
+      // Do NOT snap backward on stale periodic player:sync packets when fresh move packets are flowing
+      if (performance.now() - entry.lastMoveAt > 900) {
+        entry.targetPos.set(p.x, p.y, p.z);
+        entry.velocity.set(0, 0, 0);
+        entry.lastMoveAt = performance.now();
+        entry.targetYaw = p.yaw;
+        entry.targetPitch = p.pitch;
+        entry.moving = p.moving;
+      }
       entry.speaking = p.speaking;
       if (skinKey !== entry.skinKey) {
         entry.skinKey = skinKey;
@@ -1469,6 +1546,73 @@ export class VoxelEngine {
     return { x: this.pos.x, y: this.pos.y, z: this.pos.z };
   }
 
+  // Find a safe terrain spawn 150 blocks away from the nearby player.
+  public spawnNearPlayer(
+    ax: number,
+    ay: number,
+    az: number,
+    forceMountain?: boolean,
+  ): { x: number; y: number; z: number; yaw: number; pitch: number } {
+    const MOUNTAIN_Y = 34;
+    const anchorTerrainH = getTerrainHeight(Math.floor(ax), Math.floor(az));
+    const onMountain = Boolean(forceMountain) || ay >= MOUNTAIN_Y || anchorTerrainH >= MOUNTAIN_Y;
+    const minR = 150;
+    const maxR = 150;
+
+    let best: { x: number; y: number; z: number; score: number } | null = null;
+    const samples = onMountain ? 64 : 40;
+    const baseAngle = Math.random() * Math.PI * 2;
+
+    for (let i = 0; i < samples; i++) {
+      const angle = baseAngle + (i / samples) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+      const dist = minR + Math.random() * (maxR - minR);
+      const wx = Math.floor(ax + Math.cos(angle) * dist);
+      const wz = Math.floor(az + Math.sin(angle) * dist);
+      if (wx < WORLD_MIN_X + 6 || wx > WORLD_MAX_X - 6 || wz < WORLD_MIN_Z + 6 || wz > WORLD_MAX_Z - 6) {
+        continue;
+      }
+
+      const th = getTerrainHeight(wx, wz);
+      let groundY = th;
+      for (let y = Math.min(CHUNK_HEIGHT - 3, th + 12); y >= 1; y--) {
+        const bid = this.world.getBlock(wx, y, wz);
+        if (bid === BLOCK_ID.LEAVES || bid === BLOCK_ID.FRUIT) continue;
+        if (isSolidBlock(bid)) {
+          groundY = y;
+          break;
+        }
+      }
+
+      const spawnY = groundY + 1;
+      if (isSolidBlock(this.world.getBlock(wx, spawnY, wz)) || isSolidBlock(this.world.getBlock(wx, spawnY + 1, wz))) {
+        continue;
+      }
+
+      let score = th < MOUNTAIN_Y ? 100 : 20;
+      score -= Math.abs(th - GROUND_Y) * 1.4;
+      if (groundY === th) score += 12;
+      if (!best || score > best.score) {
+        best = { x: wx + 0.5, y: spawnY + 0.05, z: wz + 0.5, score };
+      }
+    }
+
+    if (best) {
+      this.pos.set(best.x, best.y, best.z);
+    } else {
+      const fallbackDist = 150;
+      const fx = Math.max(WORLD_MIN_X + 6, Math.min(WORLD_MAX_X - 6, Math.floor(ax + fallbackDist)));
+      const fz = Math.max(WORLD_MIN_Z + 6, Math.min(WORLD_MAX_Z - 6, Math.floor(az)));
+      this.pos.set(fx + 0.5, getTerrainHeight(fx, fz) + 1.05, fz + 0.5);
+    }
+
+    this.yaw = Math.atan2(-(ax - this.pos.x), -(az - this.pos.z));
+    this.pitch = onMountain ? 0.04 : -0.06;
+    this.vel.set(0, 0, 0);
+    this.grounded = true;
+    this.updateCameraTransform();
+    return { x: this.pos.x, y: this.pos.y, z: this.pos.z, yaw: this.yaw, pitch: this.pitch };
+  }
+
   // Smart safe respawn around a saved bed coordinate (even if bed is broken or covered with blocks!)
   public spawnSafelyNear(bx: number, by: number, bz: number): void {
     const isSafe = (x: number, y: number, z: number): boolean => {
@@ -1526,6 +1670,13 @@ export class VoxelEngine {
     this.pos.set(ix + 0.5, topY + 0.05, iz + 0.5);
     this.vel.set(0, 0, 0);
     this.updateCameraTransform();
+  }
+
+  public spawnAwayFromCurrent(distance: number): void {
+    const angle = Math.random() * Math.PI * 2;
+    const x = Math.max(WORLD_MIN_X + 8, Math.min(WORLD_MAX_X - 8, this.pos.x + Math.cos(angle) * distance));
+    const z = Math.max(WORLD_MIN_Z + 8, Math.min(WORLD_MAX_Z - 8, this.pos.z + Math.sin(angle) * distance));
+    this.spawnSafelyNear(x, getTerrainHeight(x, z) + 1, z);
   }
 
   private pickTargetBlock(): void {
@@ -1954,8 +2105,8 @@ export class VoxelEngine {
     this.updatePhysics(dt);
     this.updateParticles(dt);
 
-    // Smooth remote player avatar interpolation & 1000-player distance cap (nearest 24 within 56 blocks)
-    const lerpK = 1 - Math.exp(-dt * 22);
+    // Crisp direct remote player interpolation with zero overshoot
+    const lerpK = 1 - Math.exp(-dt * 45);
     const nowMs = performance.now();
     const px = this.pos.x;
     const pz = this.pos.z;
@@ -1982,8 +2133,8 @@ export class VoxelEngine {
         continue;
       }
       rp.avatar.root.visible = true;
-      // Extrapolate slightly ahead so remote players never look delayed
-      const age = Math.min(0.16, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
+      // Short 30ms lead avoids bufferbloat rubber-banding while keeping motion immediate
+      const age = Math.min(0.03, Math.max(0, (nowMs - rp.lastMoveAt) / 1000));
       this.remotePredict.set(
         rp.targetPos.x + rp.velocity.x * age,
         rp.targetPos.y + rp.velocity.y * age,
@@ -1994,11 +2145,29 @@ export class VoxelEngine {
       rp.avatar.animate(dt, rp.moving, rp.targetPitch);
     }
 
-    // Broadcast local movement at ~30 Hz for low latency
+    // Smart edge-triggered + 22 Hz capped movement stream eliminates mobile WebSocket bufferbloat!
     this.moveBroadcastTimer += dt;
-    if (this.moveBroadcastTimer >= 0.033) {
+    const moveStateChanged = this.movingNow !== this.lastSentMoving;
+    const turnedOrJumped =
+      Math.abs(this.yaw - this.lastSentYaw) > 0.14 || Math.abs(this.pos.y - this.lastSentY) > 0.15;
+    if (
+      moveStateChanged ||
+      (this.movingNow && this.moveBroadcastTimer >= 0.045) ||
+      (turnedOrJumped && this.moveBroadcastTimer >= 0.045) ||
+      this.moveBroadcastTimer >= 0.45
+    ) {
       this.moveBroadcastTimer = 0;
-      this.callbacks.onPlayerMove?.(this.pos.x, this.pos.y, this.pos.z, this.yaw, this.pitch, this.movingNow);
+      this.lastSentMoving = this.movingNow;
+      this.lastSentYaw = this.yaw;
+      this.lastSentY = this.pos.y;
+      this.callbacks.onPlayerMove?.(
+        Math.round(this.pos.x * 100) / 100,
+        Math.round(this.pos.y * 100) / 100,
+        Math.round(this.pos.z * 100) / 100,
+        Math.round(this.yaw * 1000) / 1000,
+        Math.round(this.pitch * 1000) / 1000,
+        this.movingNow,
+      );
     }
 
     // Update target wireframe block outline
@@ -2091,6 +2260,10 @@ export class VoxelEngine {
 
   public dispose(): void {
     this.disposed = true;
+    window.removeEventListener('resize', this.onViewportResize);
+    window.removeEventListener('orientationchange', this.onViewportResize);
+    document.removeEventListener('fullscreenchange', this.onViewportResize);
+    window.visualViewport?.removeEventListener('resize', this.onViewportResize);
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
 
@@ -2125,14 +2298,7 @@ export class VoxelEngine {
     });
     this.flagSprites.clear();
     this.localAvatar.dispose();
-    for (const child of this.handBlock.children) {
-      if (child instanceof THREE.Mesh) {
-        child.geometry.dispose();
-        if (child.material instanceof THREE.Material) child.material.dispose();
-      }
-    }
-    this.handBlock.geometry.dispose();
-    (this.handBlock.material as THREE.Material).dispose();
+    disposeToolMesh(this.heldToolMesh);
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();
     this.skyTex.dispose();

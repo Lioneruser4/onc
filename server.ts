@@ -12,6 +12,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+const OWNER_PLAYER_ID = 'tg_976640409';
 const KEEP_ALIVE_URL = process.env.KEEP_ALIVE_URL || 'https://onc-h4wi.onrender.com/api/health';
 // Keep in sync with src/voxel/worldData.ts (192 x 192 chunks = 3072 x 3072 blocks)
 const WORLD_MIN = -1536;
@@ -24,6 +25,8 @@ interface PlayerState {
   clanName: string;
   skin: string;
   hp: number;
+  deadUntil?: number;
+  godMode?: boolean;
   lastHitAt: number;
   x: number;
   y: number;
@@ -90,6 +93,10 @@ async function startServer() {
       methods: ['GET', 'POST'],
     },
     transports: ['websocket', 'polling'],
+    perMessageDeflate: false,
+    httpCompression: false,
+    pingInterval: 10000,
+    pingTimeout: 5000,
   });
 
   // In-memory authoritative real-time state
@@ -114,7 +121,8 @@ async function startServer() {
   // Crops grow in 2 stages (seed -> sprout -> ripe) and sync to everyone
   const CROP_NEXT: Record<number, number> = { 35: 36, 36: 37, 38: 39, 39: 40, 41: 42, 42: 43 };
   const scheduleCropGrowth = (key: string, wx: number, wy: number, wz: number, currentId: number, stage: number): void => {
-    const delayMs = stage === 0 ? 45_000 : 60_000;
+    // Max 1 hour total growth time (15 min -> sprout, 20 min -> ripe = 35 min total)
+    const delayMs = stage === 0 ? 15 * 60_000 : 20 * 60_000;
     setTimeout(() => {
       if (recentBlocks.get(key) !== currentId) return;
       const nextId = CROP_NEXT[currentId];
@@ -130,6 +138,7 @@ async function startServer() {
   });
 
   io.on('connection', (socket) => {
+    socket.join('world');
     socket.on(
       'player:join',
       (payload: {
@@ -158,14 +167,17 @@ async function startServer() {
         let spawnX = Number.isFinite(payload?.x) ? Number(payload.x) : 0.5;
         let spawnZ = Number.isFinite(payload?.z) ? Number(payload.z) : 6.5;
 
-        // Spawn RIGHT NEXT TO an active player (3–6 blocks away) so players find each other immediately!
+        let spawnAnchor: { x: number; y: number; z: number; onMountain: boolean } | null = null;
         if (!payload?.hasBed && players.size > 0) {
-          const all = Array.from(players.values());
-          const anchor = all[Math.floor(Math.random() * all.length)];
+          const all = Array.from(players.values()).filter((p) => p.playerId !== playerId);
+          const pool = all.length > 0 ? all : Array.from(players.values());
+          const anchor = pool[pool.length - 1];
+          const onMountain = anchor.y >= 34;
           const angle = Math.random() * Math.PI * 2;
-          const dist = 3 + Math.random() * 3;
+          const dist = 150;
           spawnX = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.x + Math.cos(angle) * dist) + 0.5));
           spawnZ = Math.max(WORLD_MIN + 8, Math.min(WORLD_MAX - 8, Math.round(anchor.z + Math.sin(angle) * dist) + 0.5));
+          spawnAnchor = { x: anchor.x, y: anchor.y, z: anchor.z, onMountain };
         }
 
         const state: PlayerState & { armorTier: number } = {
@@ -175,6 +187,7 @@ async function startServer() {
           clanName,
           skin,
           hp: 100,
+          godMode: playerId === OWNER_PLAYER_ID,
           lastHitAt: 0,
           armorTier: 0,
           x: spawnX,
@@ -208,6 +221,7 @@ async function startServer() {
           chests: Array.from(chestStore.values()),
           onlineCount: players.size,
           spawnXZ: !payload?.hasBed && players.size > 1 ? { x: spawnX, z: spawnZ } : null,
+          spawnAnchor,
         });
 
         socket.broadcast.emit('player:joined', state);
@@ -260,22 +274,26 @@ async function startServer() {
         p.moving = Boolean(payload.moving);
         if (typeof payload.speaking === 'boolean') p.speaking = payload.speaking;
 
+        // Round coordinates to reduce packet size on mobile networks
         const movePayload = {
           socketId: socket.id,
           playerId: p.playerId,
           name: p.name,
           clanName: p.clanName,
           skin: p.skin,
-          x: p.x,
-          y: p.y,
-          z: p.z,
-          yaw: p.yaw,
-          pitch: p.pitch,
+          x: Math.round(p.x * 100) / 100,
+          y: Math.round(p.y * 100) / 100,
+          z: Math.round(p.z * 100) / 100,
+          yaw: Math.round(p.yaw * 1000) / 1000,
+          pitch: Math.round(p.pitch * 1000) / 1000,
           moving: p.moving,
           speaking: p.speaking,
         };
-        // Broadcast to everyone (few players, cheap) so no one is ever invisible
-        socket.broadcast.emit('player:moved', movePayload);
+        if (p.moving) {
+          socket.broadcast.volatile.emit('player:moved', movePayload);
+        } else {
+          socket.broadcast.emit('player:moved', movePayload);
+        }
       },
     );
 
@@ -297,12 +315,15 @@ async function startServer() {
       if (!attacker || !victim || victim.socketId === attacker.socketId) return;
       // Dead players (waiting in lobby) cannot attack or be attacked
       if (attacker.hp <= 0 || victim.hp <= 0) return;
+      if (victim.playerId === OWNER_PLAYER_ID && victim.godMode) return;
 
       const now = Date.now();
-      if (now - victim.lastHitAt < 320) return;
+      if (victim.deadUntil && now < victim.deadUntil) return;
+      if (now - victim.lastHitAt < 260) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
-      // Attack reach halved (was 6.5)
-      if (dist > 3.25) return;
+      // Attack reach halved for normal players (was 6.5); the verified owner keeps a longer reach
+      const maxAttackDist = attacker.playerId === OWNER_PLAYER_ID ? 22.0 : 3.25;
+      if (dist > maxAttackDist) return;
 
       const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));
       const armorMult = [1, 0.8, 0.6, 0.4][victim.armorTier] ?? 1;
@@ -329,21 +350,29 @@ async function startServer() {
       });
 
       if (victim.hp <= 0) {
-        // Keep hp at 0: the player is sent to the lobby and must respawn by pressing Join
-        const aTag = attacker.clanName ? `[${attacker.clanName}] ` : '';
-        const vTag = victim.clanName ? `[${victim.clanName}] ` : '';
+        victim.hp = 0;
+        victim.deadUntil = now + 2000;
+        io.emit('player:killed', {
+          socketId: victim.socketId,
+          playerId: victim.playerId,
+          victimName: victim.name,
+          killerName: attacker.name,
+        });
+        const aTag = attacker.clanName ? `${attacker.clanName} ` : '';
+        const vTag = victim.clanName ? `${victim.clanName} ` : '';
         const msg: ChatMessage = {
           id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
           senderId: 'system',
           senderName: 'Sistem',
           clanName: '',
-          text: `${aTag}${attacker.name} → ${vTag}${victim.name} (KO!)`,
+          text: `${vTag}${victim.name}, ${aTag}${attacker.name} tərəfindən öldürüldü`,
           system: true,
           ts: now,
         };
         chatHistory.push(msg);
         if (chatHistory.length > 50) chatHistory.shift();
         io.emit('chat:msg', msg);
+
       }
     });
 
@@ -352,6 +381,7 @@ async function startServer() {
       const p = players.get(socket.id);
       if (!p) return;
       p.hp = 100;
+      p.deadUntil = 0;
       if (Number.isFinite(payload?.x) && Number.isFinite(payload?.y) && Number.isFinite(payload?.z)) {
         p.x = Math.max(WORLD_MIN + 2, Math.min(WORLD_MAX - 2, Number(payload.x)));
         p.y = Math.max(0, Math.min(96, Number(payload.y)));
@@ -365,6 +395,35 @@ async function startServer() {
       if (!p || p.hp <= 0) return;
       const amt = Math.min(20, Math.max(0, Math.round(Number(payload?.amount || 0))));
       p.hp = Math.min(100, p.hp + amt);
+    });
+
+    // Owner-only administrative actions (strictly verified by Telegram playerId)
+    socket.on('owner:god_mode', (payload: { enabled?: boolean }) => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      p.godMode = Boolean(payload?.enabled);
+      if (p.godMode) p.hp = 100;
+    });
+
+    socket.on('owner:heal_all', () => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      players.forEach((pl, sid) => {
+        pl.hp = 100;
+        io.to(sid).emit('player:healed', { hp: 100 });
+      });
+    });
+
+    socket.on('owner:kick', (payload: { targetSocketId?: string }) => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      const targetId = sanitizeText(payload?.targetSocketId, 64);
+      if (!targetId || targetId === socket.id) return;
+      const targetSocket = io.sockets.sockets.get(targetId);
+      if (targetSocket) {
+        targetSocket.emit('owner:kicked', { reason: 'Oyun sahibi tərəfindən çıxarıldınız.' });
+        targetSocket.disconnect(true);
+      }
     });
 
     // Fruit respawn after 5-10 minutes
@@ -489,22 +548,6 @@ async function startServer() {
           });
         }
       });
-
-      if (kind === 'bed_destroyed') {
-        const tag = attacker.clanName ? `[${attacker.clanName}] ` : '';
-        const msg: ChatMessage = {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          senderId: 'system',
-          senderName: 'Sistem',
-          clanName: '',
-          text: `${tag}${attacker.name} bir oyunçunun yatağını dağıtdı!`,
-          system: true,
-          ts: Date.now(),
-        };
-        chatHistory.push(msg);
-        if (chatHistory.length > 50) chatHistory.shift();
-        io.emit('chat:msg', msg);
-      }
     });
 
     // Shared chest sync: any player can deposit or withdraw
@@ -622,7 +665,7 @@ async function startServer() {
     });
   });
 
-  // Periodic full player sync so a missed packet never leaves someone invisible
+  // Periodic full player sync (3s) so missed packets heal without causing jitter
   setInterval(() => {
     if (players.size === 0) return;
     const all = Array.from(players.values());
@@ -630,7 +673,7 @@ async function startServer() {
       const others = all.filter((o) => o.socketId !== p.socketId);
       io.to(p.socketId).emit('player:sync', { players: others, onlineCount: players.size });
     });
-  }, 1500);
+  }, 3000);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

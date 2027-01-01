@@ -49,6 +49,7 @@ export interface Translations {
   raidHouse: string;
   understood: string;
   rotateHint: string;
+  fullscreenLandscape: string;
   freeInfinite: string;
   activeSlot: string;
   thirdPersonOn: string;
@@ -127,6 +128,7 @@ const DICTS: Record<LangCode, Translations> = {
     raidHouse: 'evinin bloklarına zərər verdi',
     understood: 'Başa Düşdüm',
     rotateHint: 'Daha rahat oyun üçün telefonu yana çevirin',
+    fullscreenLandscape: 'Tam ekran / Yatay ekran',
     freeInfinite: 'Hamısı pulsuz və sonsuzdur',
     activeSlot: 'aktiv xana',
     thirdPersonOn: '3-cü Şəxs',
@@ -203,6 +205,7 @@ const DICTS: Record<LangCode, Translations> = {
     raidHouse: 'evinin bloklarına zarar verdi',
     understood: 'Anladım',
     rotateHint: 'Daha rahat oynamak için telefonu yan çevirin',
+    fullscreenLandscape: 'Tam ekran / Yatay ekran',
     freeInfinite: 'Tümü ücretsiz ve sınırsız',
     activeSlot: 'aktif slot',
     thirdPersonOn: '3. Şahıs',
@@ -279,6 +282,7 @@ const DICTS: Record<LangCode, Translations> = {
     raidHouse: 'повредил ваш дом',
     understood: 'Понятно',
     rotateHint: 'Поверните телефон горизонтально для удобства',
+    fullscreenLandscape: 'Полный экран / Альбомный режим',
     freeInfinite: 'Всё бесплатно и бесконечно',
     activeSlot: 'слот',
     thirdPersonOn: 'От 3-го лица',
@@ -355,6 +359,7 @@ const DICTS: Record<LangCode, Translations> = {
     raidHouse: 'damaged your house blocks',
     understood: 'Got it',
     rotateHint: 'Rotate your phone sideways for landscape play',
+    fullscreenLandscape: 'Fullscreen / Landscape',
     freeInfinite: 'Everything is free & infinite',
     activeSlot: 'slot',
     thirdPersonOn: '3rd Person',

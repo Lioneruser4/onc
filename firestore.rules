@@ -19,12 +19,13 @@ service cloud.firestore {
 
     function isValidPlayer(playerId) {
       return incoming().keys().hasAll(['playerId', 'name', 'clanId', 'clanName', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
-        && incoming().keys().hasOnly(['playerId', 'name', 'clanId', 'clanName', 'skin', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
+        && incoming().keys().hasOnly(['playerId', 'name', 'clanId', 'clanName', 'skin', 'economyJson', 'hasBed', 'bedX', 'bedY', 'bedZ', 'updatedAt'])
         && incoming().playerId == playerId
         && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 32
         && incoming().clanId is string && incoming().clanId.size() <= 40
         && incoming().clanName is string && incoming().clanName.size() <= 20
         && (!('skin' in incoming()) || (incoming().skin is string && incoming().skin.size() <= 42))
+        && (!('economyJson' in incoming()) || (incoming().economyJson is string && incoming().economyJson.size() <= 1024))
         && incoming().hasBed is bool
         && incoming().bedX is int && incoming().bedX >= -512 && incoming().bedX <= 512
         && incoming().bedY is int && incoming().bedY >= 0 && incoming().bedY <= 128
@@ -79,6 +80,34 @@ service cloud.firestore {
         && incoming().playerId == existing().playerId
         && incoming().updatedAt == request.time;
       allow delete: if false;
+
+      match /world_chunks/{chunkKey} {
+        allow get, list: if isValidId(playerId) && isValidChunkKey(chunkKey);
+        allow create: if isValidId(playerId)
+          && isValidChunkKey(chunkKey)
+          && isValidChunk()
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(playerId)
+          && isValidChunkKey(chunkKey)
+          && isValidChunk()
+          && incoming().cx == existing().cx
+          && incoming().cz == existing().cz
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /world_objects/{objKey} {
+        allow get, list: if isValidId(playerId);
+        allow create, update: if isValidId(playerId)
+          && objKey.matches('^[a-zA-Z0-9_,-]{1,64}$')
+          && incoming().keys().hasAll(['kind', 'payloadJson', 'updatedAt'])
+          && incoming().keys().hasOnly(['kind', 'payloadJson', 'updatedAt'])
+          && incoming().kind in ['chest', 'sign', 'flag']
+          && incoming().payloadJson is string
+          && incoming().payloadJson.size() <= 8000
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
     }
 
     // Permanent clans — never deleted
@@ -130,9 +159,10 @@ service cloud.firestore {
       allow get, list: if true;
       allow create, update: if objKey is string && objKey.matches('^[a-zA-Z0-9_,-]{1,64}$')
         && incoming().keys().hasAll(['kind', 'payloadJson', 'updatedAt'])
-        && incoming().keys().hasOnly(['kind', 'payloadJson', 'updatedAt'])
+        && incoming().keys().hasOnly(['kind', 'payloadJson', 'updatedBy', 'updatedAt'])
         && incoming().kind in ['chest', 'sign', 'flag']
         && incoming().payloadJson is string && incoming().payloadJson.size() <= 8000
+        && (!('updatedBy' in incoming()) || (incoming().updatedBy is string && incoming().updatedBy.size() <= 48))
         && incoming().updatedAt == request.time;
       allow delete: if false;
     }

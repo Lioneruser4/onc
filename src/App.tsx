@@ -5,6 +5,8 @@ import {
   BedDouble,
   Coins,
   Compass,
+  Crown,
+  Feather,
   Globe,
   Grid2x2,
   Heart,
@@ -22,11 +24,13 @@ import {
   RotateCw,
   Settings,
   Shield,
+  ShieldCheck,
   ShoppingBag,
   Type,
   User as UserIcon,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { testConnection } from './firebase/config';
 import { applyScreenRotation, screenDeltaToGame } from './game/screen';
@@ -56,6 +60,7 @@ import {
   ensureFullscreen,
   getPlayerIdentity,
   initTelegramFullscreen,
+  isOwnerPlayer,
   isTouchDevice,
   requestBrowserFullscreen,
   saveLocalPlayerName,
@@ -71,11 +76,13 @@ import {
   loadLocalChests,
   loadLocalFlags,
   loadLocalSigns,
+  parseEconomy,
   pickaxeName,
   saveEconomy,
   saveLocalChests,
   saveLocalFlags,
   saveLocalSigns,
+  serializeEconomy,
   swordDamageForTier,
   swordName,
   type ChestSlots,
@@ -114,7 +121,7 @@ const DEFAULT_RENDER_URL = 'https://onc-h4wi.onrender.com';
 const KEEP_ALIVE_URL = `${DEFAULT_RENDER_URL}/api/health`;
 const LANG_OPTIONS: LangCode[] = ['az', 'tr', 'ru', 'en'];
 const HOTBAR_KEY = 'craftworld_hotbar_v1';
-const CLAN_CREATE_COST = 100;
+const CLAN_CREATE_COST = 350;
 const RIPE_CROP_ITEMS: Record<number, ItemId> = {
   [BLOCK_ID.WHEAT_2]: 'wheat',
   [BLOCK_ID.CARROT_2]: 'carrot',
@@ -185,8 +192,6 @@ function VoxelGame() {
   const hurtTimerRef = useRef<number | null>(null);
   const fruitTimersRef = useRef<number[]>([]);
   const inLobbyRef = useRef(true);
-  const joinedRef = useRef(false);
-  const emitJoinRef = useRef<(() => void) | null>(null);
   const deathPosRef = useRef<{ x: number; y: number; z: number } | null>(null);
   const modalTouchRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
@@ -247,12 +252,34 @@ function VoxelGame() {
   const [stats, setStats] = useState<EngineStats>(INITIAL_STATS);
   const [onlineCount, setOnlineCount] = useState(1);
 
+  const cloudLoadedRef = useRef(false);
+  const worldLoadReadyRef = useRef(false);
+  const joinRequestedRef = useRef(false);
+  const hasJoinedWorldRef = useRef(false);
+  const worldSnapshotReceivedRef = useRef(false);
+  const joinServerRef = useRef<(() => void) | null>(null);
   const [economy, setEconomy] = useState<PlayerEconomy>(() => loadEconomy());
   const economyRef = useRef(economy);
   useEffect(() => {
     economyRef.current = economy;
     engineRef.current?.setToolTiers(economy.pickaxeTier, economy.swordTier);
-  }, [economy]);
+    if (cloudLoadedRef.current) {
+      const bed = homeBedRef.current;
+      const prof = profileRef.current;
+      void savePlayerProfile({
+        playerId: identity.playerId,
+        name: prof.name,
+        clanId: prof.clanId,
+        clanName: prof.clanName,
+        skin: prof.skin,
+        economyJson: serializeEconomy(economy),
+        hasBed: bed.hasBed,
+        bedX: bed.x,
+        bedY: bed.y,
+        bedZ: bed.z,
+      }).catch(() => {});
+    }
+  }, [economy, identity.playerId]);
 
   const [chests, setChests] = useState<Record<string, ChestSlots>>(() => loadLocalChests());
   const chestsRef = useRef(chests);
@@ -275,12 +302,22 @@ function VoxelGame() {
   const [chatOpen, setChatOpen] = useState(false);
   const [outfitOpen, setOutfitOpen] = useState(false);
   const [marketOpen, setMarketOpen] = useState(false);
-  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [tgIdDraft, setTgIdDraft] = useState('');
   const [activeChestKey, setActiveChestKey] = useState<string | null>(null);
   const [activeSignCoords, setActiveSignCoords] = useState<{ wx: number; wy: number; wz: number } | null>(null);
   const [editingHud, setEditingHud] = useState(false);
+
+  const isOwner = useMemo(() => isOwnerPlayer(identity.playerId), [identity.playerId]);
+  const [ownerOpen, setOwnerOpen] = useState(false);
+  const [ownerGod, setOwnerGod] = useState(true);
+  const ownerGodRef = useRef(true);
+  useEffect(() => {
+    ownerGodRef.current = ownerGod;
+  }, [ownerGod]);
+  const [ownerOneHit, setOwnerOneHit] = useState(true);
+  const [ownerFly, setOwnerFly] = useState(false);
 
   const [clans, setClans] = useState<ClanRecord[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMsgItem[]>([]);
@@ -328,16 +365,14 @@ function VoxelGame() {
     const uninstallTouchGuards = installTouchGuards();
     applyScreenRotation();
     let lastGestureAt = 0;
-    let gestureCount = 0;
     const onGesture = () => {
+      void voiceRef.current?.resumeAudio();
       const now = Date.now();
       if (now - lastGestureAt < 1200) return;
       lastGestureAt = now;
-      // Retry Telegram fullscreen/landscape on first few gestures (some clients ignore the first call)
-      if (gestureCount > 12) return;
-      gestureCount++;
-      initTelegramFullscreen();
-      ensureFullscreen();
+      if (!window.Telegram?.WebApp?.isFullscreen || !document.fullscreenElement) {
+        ensureFullscreen();
+      }
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -350,8 +385,8 @@ function VoxelGame() {
       applyScreenRotation();
       syncTelegramSafeArea();
     };
-    window.addEventListener('pointerdown', onGesture, { passive: true });
-    window.addEventListener('touchstart', onGesture, { passive: true });
+    window.addEventListener('touchend', onGesture, { passive: true });
+    window.addEventListener('click', onGesture, { passive: true });
     window.addEventListener('keydown', onGesture);
     const lateTgTimer = window.setTimeout(() => initTelegramFullscreen(), 700);
     document.addEventListener('visibilitychange', onVisible);
@@ -361,8 +396,8 @@ function VoxelGame() {
     return () => {
       uninstallTouchGuards();
       window.clearTimeout(lateTgTimer);
-      window.removeEventListener('pointerdown', onGesture);
-      window.removeEventListener('touchstart', onGesture);
+      window.removeEventListener('touchend', onGesture);
+      window.removeEventListener('click', onGesture);
       window.removeEventListener('keydown', onGesture);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('resize', onResize);
@@ -405,27 +440,34 @@ function VoxelGame() {
     if (keys.length === 0) return;
     dirtyQueueRef.current.clear();
 
-    saveLocalDeltas(engine.exportChunkDeltas());
+    saveLocalDeltas(engine.exportChunkDeltas(), identity.playerId);
     try {
       const chunkMap = new Map<string, Map<number, number>>();
       for (const k of keys) chunkMap.set(k, engine.getChunkDeltaMap(k));
       await saveSharedDirtyChunks(identity.playerId, chunkMap);
-    } catch {
-      // Silently retry on next block change while keeping local backup intact
+    } catch (err) {
+      keys.forEach((key) => dirtyQueueRef.current.add(key));
+      console.error('Cloud world save failed; changes are queued for retry.', err);
+      if (saveTimerRef.current === null) {
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          void flushSave();
+        }, 5000);
+      }
     }
   }, [identity.playerId]);
 
   const scheduleFastSave = useCallback(
     (dirtyChunkKeys: string[]) => {
       const engine = engineRef.current;
-      if (engine) saveLocalDeltas(engine.exportChunkDeltas());
+      if (engine) saveLocalDeltas(engine.exportChunkDeltas(), identity.playerId);
       for (const k of dirtyChunkKeys) dirtyQueueRef.current.add(k);
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-      // Save to the cloud almost instantly (80 ms debounce)
-      saveTimerRef.current = window.setTimeout(() => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
-        void flushSave();
-      }, 80);
+      }
+      // Flush immediately to the cloud on every change
+      void flushSave();
     },
     [flushSave],
   );
@@ -537,8 +579,10 @@ function VoxelGame() {
             });
             engineRef.current?.upsertFlagSprite(rec);
             socketRef.current?.emit('flag:set', rec);
-            void saveWorldObject('flag', key, rec);
-            showToast(`🚩 [${rec.clanName.toUpperCase()}] bayrağı qoyuldu`);
+            void saveWorldObject('flag', key, rec, identity.playerId).catch((err) => {
+              console.error('Cloud flag save failed.', err);
+            });
+            showToast(`🚩 ${rec.clanName} bayrağı qoyuldu`);
           }
           if (nextId === BLOCK_ID.AIR && prevId !== BLOCK_ID.AIR) {
             checkRaidAttribution(wx, wy, wz, prevId);
@@ -561,7 +605,7 @@ function VoxelGame() {
         onPointerLockChange: (locked) => setStats((s) => ({ ...s, pointerLocked: locked })),
         onPlayerMove: (x, y, z, yaw, pitch, moving) => {
           // Not joined / dead in lobby: keep the player invisible to others until Join is pressed
-          if (inLobbyRef.current || hpRef.current <= 0) return;
+          if (!hasJoinedWorldRef.current || inLobbyRef.current || hpRef.current <= 0) return;
           socketRef.current?.emit('player:move', {
             x,
             y,
@@ -606,15 +650,30 @@ function VoxelGame() {
     );
     engine.setLookSensitivity(hudPrefs.sensitivity);
     engine.setToolTiers(economyRef.current.pickaxeTier, economyRef.current.swordTier);
+    if (isOwner) {
+      engine.setOwnerMode(true);
+      engine.setOwnerOneHit(true);
+      setEconomy((prev) => {
+        const next: PlayerEconomy = {
+          ...prev,
+          coins: Math.max(prev.coins, 999999),
+          pickaxeTier: 3,
+          swordTier: 3,
+          armorTier: 3,
+        };
+        saveEconomy(next);
+        return next;
+      });
+    }
     // Render cached local signs & flags right away
     for (const s of Object.values(signsRef.current)) engine.upsertSignSprite(s);
     for (const f of Object.values(flags)) engine.upsertFlagSprite(f);
     engineRef.current = engine;
 
     // 1. Instant local backup load
-    const localDeltas = loadLocalDeltas();
+    const localDeltas = loadLocalDeltas(identity.playerId);
     if (Object.keys(localDeltas).length > 0) engine.loadDeltas(localDeltas);
-    const localProf = loadLocalProfile();
+    const localProf = loadLocalProfile(identity.playerId);
     if (localProf?.clanId) setClanId(localProf.clanId);
     if (localProf?.clanName) setClanName(localProf.clanName);
     if (localProf?.skin) {
@@ -627,13 +686,29 @@ function VoxelGame() {
       engine.spawnSafelyNear(localProf.bedX, localProf.bedY, localProf.bedZ);
     }
 
-    // 2. Connect real Socket.io multiplayer server (Render or local dev)
-    const serverUrl =
-      (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim() ||
-      (window.location.hostname.includes('github.io') ? DEFAULT_RENDER_URL : window.location.origin);
-    const socket = io(serverUrl, {
+    // 2. Connect ALL devices (GitHub Pages, Telegram, AI Studio, PC) to the same live Render server
+    const envServer = (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim().replace(/\/+$/, '');
+    const primaryUrl = envServer || DEFAULT_RENDER_URL;
+    const socket = io(primaryUrl, {
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 10,
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 600,
+      reconnectionDelayMax: 3000,
+      timeout: 15000,
+    });
+    let failCount = 0;
+    socket.on('connect_error', () => {
+      failCount++;
+      if (failCount === 3) {
+        showToast('Sunucuya bağlanıla bilmədi — bir az gözləyin...');
+      }
+    });
+    socket.on('auth:error', (message: string) => {
+      joinRequestedRef.current = false;
+      hasJoinedWorldRef.current = false;
+      setLoadingWorld(false);
+      showToast(message || 'Telegram hesabı doğrulanmadı.');
     });
     socketRef.current = socket;
     voice.attachSocket(socket);
@@ -673,10 +748,13 @@ function VoxelGame() {
       });
       socket.emit('player:meta', { clanName: newClanName });
       void loadAllClans().then(setClans).catch(() => {});
-      showToast(`🚩 [${newClanName.toUpperCase()}] klanına qoşuldun! Bayraq verildi!`);
+      showToast(`🚩 ${newClanName} klanına qoşuldun! Bayraq verildi!`);
     };
 
-    const emitJoin = () => {
+    const joinServer = () => {
+      if (!joinRequestedRef.current || hasJoinedWorldRef.current || !socket.connected) return;
+      hasJoinedWorldRef.current = true;
+      worldSnapshotReceivedRef.current = false;
       socket.emit('player:join', {
         playerId: identity.playerId,
         name: profileRef.current.name,
@@ -691,11 +769,11 @@ function VoxelGame() {
       });
       socket.emit('player:armor', { tier: economyRef.current.armorTier });
     };
-    emitJoinRef.current = emitJoin;
-
-    socket.on('connect', () => {
-      // Only enter the world after pressing the Join button (not while in the lobby)
-      if (joinedRef.current) emitJoin();
+    joinServerRef.current = joinServer;
+    socket.on('connect', joinServer);
+    socket.on('disconnect', () => {
+      hasJoinedWorldRef.current = false;
+      worldSnapshotReceivedRef.current = false;
     });
 
     socket.on(
@@ -709,7 +787,9 @@ function VoxelGame() {
         chests?: Array<{ key: string; slots: ChestSlots }>;
         onlineCount?: number;
         spawnXZ?: { x: number; z: number } | null;
+        spawnAnchor?: { x: number; y: number; z: number; onMountain?: boolean } | null;
       }) => {
+        worldSnapshotReceivedRef.current = true;
         setChatMessages(data.chat || []);
         for (const b of data.blocks || []) {
           engine.setRemoteBlock(b.wx, b.wy, b.wz, b.blockId);
@@ -760,8 +840,31 @@ function VoxelGame() {
           })),
         );
         setOnlineCount(data.onlineCount ?? 1 + (data.players?.length || 0));
-        if (!localProf?.hasBed && !homeBedRef.current.hasBed && data.spawnXZ) {
-          engine.spawnSafelyNear(data.spawnXZ.x, 45, data.spawnXZ.z);
+        if (!localProf?.hasBed && !homeBedRef.current.hasBed) {
+          const fallbackPlayer = (data.players || []).find((p) => p.playerId !== identity.playerId) ?? data.players?.[0];
+          const anchor =
+            data.spawnAnchor ??
+            (fallbackPlayer
+              ? {
+                  x: fallbackPlayer.x,
+                  y: fallbackPlayer.y,
+                  z: fallbackPlayer.z,
+                  onMountain: fallbackPlayer.y >= 34,
+                }
+              : null);
+          if (anchor) {
+            const placed = engine.spawnNearPlayer(anchor.x, anchor.y, anchor.z, anchor.onMountain);
+            socket.emit('player:move', {
+              x: placed.x,
+              y: placed.y,
+              z: placed.z,
+              yaw: placed.yaw,
+              pitch: placed.pitch,
+              moving: false,
+            });
+          } else if (data.spawnXZ) {
+            engine.spawnSafelyNear(data.spawnXZ.x, 45, data.spawnXZ.z);
+          }
         }
       },
     );
@@ -904,7 +1007,7 @@ function VoxelGame() {
     socket.on('clan:invited', (inv: ClanInviteItem) => {
       if (!inv?.clanId) return;
       setClanInvite(inv);
-      showToast(`[${inv.clanName.toUpperCase()}] səni klana dəvət etdi`);
+      showToast(`${inv.clanName} səni klana dəvət etdi`);
     });
 
     socket.on('clan:request_result', (d: { accepted?: boolean; clanId?: string; clanName?: string }) => {
@@ -945,6 +1048,7 @@ function VoxelGame() {
     socket.on(
       'player:damaged',
       (d: { hp: number; attackerName: string; dirX: number; dirZ: number }) => {
+        if (isOwner && ownerGodRef.current) return;
         const nextHp = Math.max(0, Math.min(100, d.hp));
         setHurtFlash(true);
         if (hurtTimerRef.current !== null) window.clearTimeout(hurtTimerRef.current);
@@ -974,6 +1078,26 @@ function VoxelGame() {
       },
     );
 
+    socket.on('player:killed', (d: { socketId?: string; victimName?: string }) => {
+      if (d?.socketId && d.socketId !== socket.id && d.victimName) {
+        showToast(`${d.victimName} öldürüldü!`);
+      }
+    });
+
+    socket.on('player:healed', (d: { hp?: number }) => {
+      const nextHp = Math.max(1, Math.min(100, Number(d?.hp ?? 100)));
+      hpRef.current = nextHp;
+      setHp(nextHp);
+      showToast('Canınız bərpa edildi!');
+    });
+
+    socket.on('owner:kicked', (d: { reason?: string }) => {
+      joinRequestedRef.current = false;
+      hasJoinedWorldRef.current = false;
+      showToast(d?.reason || 'Oyun sahibi tərəfindən çıxarıldınız.');
+      setInLobby(true);
+    });
+
     socket.on(
       'player:hit_confirm',
       (d: { targetName: string; targetHp: number; targetSocketId?: string; dirX?: number; dirZ?: number }) => {
@@ -999,15 +1123,18 @@ function VoxelGame() {
     // 3. Load shared persistent world, player profile, permanent clans, beds & unseen raids from Firebase
     void (async () => {
       const online = await testConnection();
-      if (!online) return;
+      if (!online) {
+        worldLoadReadyRef.current = true;
+        return;
+      }
       try {
         const [sharedChunks, myProf, clanList, allBeds, unseen, worldObjs] = await Promise.all([
-          loadSharedChunks(),
+          loadSharedChunks(identity.playerId),
           loadPlayerProfile(identity.playerId),
           loadAllClans(),
           loadAllPlayerBeds(),
           loadUnseenRaids(identity.playerId),
-          loadAllWorldObjects(),
+          loadAllWorldObjects(identity.playerId),
         ]);
 
         setClans(clanList);
@@ -1029,55 +1156,65 @@ function VoxelGame() {
           if (toUpload.size > 0) {
             await saveSharedDirtyChunks(identity.playerId, toUpload);
           }
-          saveLocalDeltas(mergedAll);
+          saveLocalDeltas(mergedAll, identity.playerId);
         } catch {
           // Offline: local backup stays
         }
 
-        if (Object.keys(worldObjs.chests).length > 0) {
-          setChests((prev) => {
-            const next: Record<string, ChestSlots> = { ...prev };
-            for (const [k, v] of Object.entries(worldObjs.chests)) {
-              if (Array.isArray(v)) next[k] = v as ChestSlots;
-            }
-            saveLocalChests(next);
-            return next;
-          });
+        const sharedChests: Record<string, ChestSlots> = {};
+        for (const [key, value] of Object.entries(worldObjs.chests)) {
+          if (Array.isArray(value)) sharedChests[key] = value as ChestSlots;
         }
-        if (Object.keys(worldObjs.signs).length > 0) {
-          setSigns((prev) => {
-            const next: Record<string, SignRecord> = { ...prev };
-            for (const [k, v] of Object.entries(worldObjs.signs)) {
-              const rec = v as SignRecord;
-              if (rec && rec.text) {
-                next[k] = rec;
-                engine.upsertSignSprite(rec);
-              }
-            }
-            saveLocalSigns(next);
-            return next;
-          });
+        setChests(sharedChests);
+        saveLocalChests(sharedChests);
+
+        for (const key of Object.keys(signsRef.current)) {
+          if (!(key in worldObjs.signs)) engine.removeSignSprite(key);
         }
-        if (Object.keys(worldObjs.flags).length > 0) {
-          setFlags((prev) => {
-            const next: Record<string, FlagRecord> = { ...prev };
-            for (const [k, v] of Object.entries(worldObjs.flags)) {
-              const rec = v as FlagRecord;
-              if (rec && rec.clanName) {
-                next[k] = rec;
-                engine.upsertFlagSprite(rec);
-              }
-            }
-            saveLocalFlags(next);
-            return next;
-          });
+        const sharedSigns: Record<string, SignRecord> = {};
+        for (const [key, value] of Object.entries(worldObjs.signs)) {
+          const rec = value as SignRecord;
+          if (rec && rec.text) {
+            sharedSigns[key] = rec;
+            engine.upsertSignSprite(rec);
+          }
         }
+        setSigns(sharedSigns);
+        saveLocalSigns(sharedSigns);
+
+        for (const rec of Object.values(flags)) {
+          if (!(rec.key in worldObjs.flags)) engine.removeFlagSprite(rec.key);
+        }
+        const sharedFlags: Record<string, FlagRecord> = {};
+        for (const [key, value] of Object.entries(worldObjs.flags)) {
+          const rec = value as FlagRecord;
+          if (rec && rec.clanName) {
+            sharedFlags[key] = rec;
+            engine.upsertFlagSprite(rec);
+          }
+        }
+        setFlags(sharedFlags);
+        saveLocalFlags(sharedFlags);
 
         if (myProf) {
           setPlayerName(identity.fromTelegram ? identity.name : myProf.name || identity.name);
           setNameDraft(identity.fromTelegram ? identity.name : myProf.name || identity.name);
           setClanId(myProf.clanId);
           setClanName(myProf.clanName);
+          const restoredEco = parseEconomy(myProf.economyJson);
+          if (restoredEco) {
+            const finalEco: PlayerEconomy = isOwner
+              ? {
+                  ...restoredEco,
+                  coins: Math.max(restoredEco.coins, 999999),
+                  pickaxeTier: 3,
+                  swordTier: 3,
+                  armorTier: 3,
+                }
+              : restoredEco;
+            setEconomy(finalEco);
+            saveEconomy(finalEco);
+          }
           if (myProf.skin) {
             const parsed = parseAvatarColors(myProf.skin, identity.playerId);
             setAvatarColors(parsed);
@@ -1104,16 +1241,21 @@ function VoxelGame() {
             clanId: '',
             clanName: '',
             skin: profileRef.current.skin,
+            economyJson: serializeEconomy(economyRef.current),
             hasBed: false,
             bedX: 0,
             bedY: 23,
             bedZ: 0,
           });
         }
+        cloudLoadedRef.current = true;
+        worldLoadReadyRef.current = true;
 
         if (unseen.length > 0) setRaidAlerts(unseen);
-      } catch {
-        // Offline / local fallback remains active silently
+      } catch (err) {
+        console.error('Cloud world data could not be loaded; using local data.', err);
+        showToast('Bulud dünya məlumatları yüklənmədi; lokal yaddaş istifadə olunur.');
+        worldLoadReadyRef.current = true;
       }
     })();
 
@@ -1136,6 +1278,7 @@ function VoxelGame() {
       void flushSave();
       voice.dispose();
       socket.disconnect();
+      joinServerRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -1235,6 +1378,7 @@ function VoxelGame() {
         setChatOpen(false);
         setOutfitOpen(false);
         setMarketOpen(false);
+        setInventoryOpen(false);
         setActiveChestKey(null);
         setActiveSignCoords(null);
         setCatalogOpen((v) => !v);
@@ -1247,6 +1391,7 @@ function VoxelGame() {
         setClanOpen(false);
         setOutfitOpen(false);
         setMarketOpen(false);
+        setInventoryOpen(false);
         setActiveChestKey(null);
         setActiveSignCoords(null);
         setChatOpen((v) => !v);
@@ -1319,6 +1464,7 @@ function VoxelGame() {
     chatOpen,
     outfitOpen,
     marketOpen,
+    inventoryOpen,
     activeChestKey,
     activeSignCoords,
     editingHud,
@@ -1362,7 +1508,7 @@ function VoxelGame() {
 
   const handleCreateClan = async (rawName: string) => {
     if (economyRef.current.coins < CLAN_CREATE_COST) {
-      throw new Error(`Klan yaratmaq üçün ${CLAN_CREATE_COST} sikkə lazımdır.`);
+      throw new Error(`Klan yaratmaq üçün ${CLAN_CREATE_COST} qızıl lazımdır.`);
     }
     const created = await createPermanentClan(rawName, identity.playerId, playerName);
     setEconomy((prev) => {
@@ -1386,15 +1532,38 @@ function VoxelGame() {
     });
     socketRef.current?.emit('player:meta', { clanName: created.name });
     setClans(await loadAllClans());
-    showToast(`🚩 Klan yaradıldı: [${created.name.toUpperCase()}] • Bayraq verildi!`);
+    showToast(`🚩 Klan yaradıldı: ${created.name} • Bayraq verildi!`);
   };
 
   // Joining is request-only: the clan owner sees the request and accepts or rejects it
   const handleApplyClan = (clan: ClanRecord) => {
     if (clanId) return;
+    // Creator of a clan can always rejoin immediately without sending a request to themselves
+    if (clan.ownerId === identity.playerId) {
+      setClanId(clan.clanId);
+      setClanName(clan.name);
+      setAppliedClanIds([]);
+      grantClanFlag();
+      void updateClanMemberCount(clan.clanId, 1).catch(() => {});
+      void savePlayerProfile({
+        playerId: identity.playerId,
+        name: playerName,
+        clanId: clan.clanId,
+        clanName: clan.name,
+        skin: profileRef.current.skin,
+        hasBed: homeBed.hasBed,
+        bedX: homeBed.x,
+        bedY: homeBed.y,
+        bedZ: homeBed.z,
+      });
+      socketRef.current?.emit('player:meta', { clanName: clan.name });
+      void loadAllClans().then(setClans).catch(() => {});
+      showToast(`🚩 ${clan.name} klanına qayıtdın!`);
+      return;
+    }
     socketRef.current?.emit('clan:apply', { clanId: clan.clanId, clanName: clan.name, ownerId: clan.ownerId });
     setAppliedClanIds((prev) => (prev.includes(clan.clanId) ? prev : [...prev, clan.clanId]));
-    showToast(`[${clan.name.toUpperCase()}] klanına istək göndərildi`);
+    showToast(`${clan.name} klanına istək göndərildi`);
   };
 
   const handleApproveRequest = async (req: ClanRequestItem) => {
@@ -1462,7 +1631,7 @@ function VoxelGame() {
     });
     socketRef.current?.emit('player:meta', { clanName: inv.clanName });
     setClans(await loadAllClans());
-    showToast(`🚩 [${inv.clanName.toUpperCase()}] klanına qoşuldun • Bayraq verildi!`);
+    showToast(`🚩 ${inv.clanName} klanına qoşuldun • Bayraq verildi!`);
   };
 
   const handleLeaveClan = async () => {
@@ -1578,7 +1747,6 @@ function VoxelGame() {
     sfx.unlock();
     // Fullscreen must be requested inside this tap/click gesture
     ensureFullscreen();
-    initTelegramFullscreen();
     tryLockLandscape();
     if (loadingWorld) return;
     setLoadingWorld(true);
@@ -1586,13 +1754,8 @@ function VoxelGame() {
     const started = Date.now();
     const finishEnter = () => {
       loadingTimerRef.current = null;
-      setLoadingWorld(false);
       const eng = engineRef.current;
-      if (!joinedRef.current) {
-        // First entry: spawn only now, not while sitting in the lobby
-        joinedRef.current = true;
-        emitJoinRef.current?.();
-      } else if (hpRef.current <= 0 && eng) {
+      if (hpRef.current <= 0 && eng) {
         // Coming back after death: saved bed, otherwise 150 blocks away from where we died
         const bed = homeBedRef.current;
         if (bed.hasBed) {
@@ -1607,20 +1770,44 @@ function VoxelGame() {
         hpRef.current = 100;
         setHp(100);
         deathPosRef.current = null;
-        socketRef.current?.emit('player:respawn', eng.getPlayerPosition());
+        const respawnPos = eng.getPlayerPosition();
+        socketRef.current?.emit('player:move', {
+          ...respawnPos,
+          yaw: 0,
+          pitch: 0,
+          moving: false,
+          speaking: voiceRef.current?.isEnabled() && !voiceRef.current?.isMuted(),
+        });
+        socketRef.current?.emit('player:respawn', respawnPos);
         showToast(tRef.current.respawned);
       }
-      setInLobby(false);
-      window.setTimeout(() => {
-        if (!isTouch) {
-          engineRef.current?.requestPointerLock();
-        }
-      }, 80);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          setLoadingWorld(false);
+          setInLobby(false);
+          window.setTimeout(() => {
+            if (!isTouch) {
+              engineRef.current?.requestPointerLock();
+            }
+          }, 80);
+        });
+      });
     };
     const step = () => {
       const eng = engineRef.current;
       if (!eng) {
-        finishEnter();
+        loadingTimerRef.current = null;
+        setLoadingWorld(false);
+        return;
+      }
+      if (!worldLoadReadyRef.current) {
+        loadingTimerRef.current = window.setTimeout(step, 100);
+        return;
+      }
+      joinRequestedRef.current = true;
+      joinServerRef.current?.();
+      if (!worldSnapshotReceivedRef.current) {
+        loadingTimerRef.current = window.setTimeout(step, 100);
         return;
       }
       eng.preloadStep(isTouch ? 4 : 6);
@@ -1633,6 +1820,12 @@ function VoxelGame() {
       loadingTimerRef.current = window.setTimeout(step, 30);
     };
     step();
+  };
+
+  const handlePrepareMobileScreen = () => {
+    ensureFullscreen();
+    tryLockLandscape();
+    applyScreenRotation();
   };
 
   const handleSell = (itemId: ItemId) => {
@@ -1654,11 +1847,11 @@ function VoxelGame() {
   };
 
   const handleBuy = (product: ShopProduct) => {
-    if (economyRef.current.coins < product.price) return;
+    if (!isOwner && economyRef.current.coins < product.price) return;
     setEconomy((prev) => {
       const next: PlayerEconomy = {
         ...prev,
-        coins: prev.coins - product.price,
+        coins: isOwner ? Math.max(prev.coins, 999999) : prev.coins - product.price,
         bag: { ...prev.bag },
       };
       if (product.kind === 'pickaxe' && product.tier) {
@@ -1701,7 +1894,9 @@ function VoxelGame() {
     });
     sfx.playChest();
     socketRef.current?.emit('chest:update', { key: activeChestKey, slots: nextSlots });
-    void saveWorldObject('chest', activeChestKey, nextSlots);
+    void saveWorldObject('chest', activeChestKey, nextSlots, identity.playerId).catch((err) => {
+      console.error('Cloud chest save failed.', err);
+    });
   };
 
   const handleWithdrawChest = (slotIdx: number) => {
@@ -1725,7 +1920,9 @@ function VoxelGame() {
     });
     sfx.playChest();
     socketRef.current?.emit('chest:update', { key: activeChestKey, slots: nextSlots });
-    void saveWorldObject('chest', activeChestKey, nextSlots);
+    void saveWorldObject('chest', activeChestKey, nextSlots, identity.playerId).catch((err) => {
+      console.error('Cloud chest save failed.', err);
+    });
   };
 
   const handleSaveSign = (data: { text: string; size: 'sm' | 'md' | 'lg'; color: string; bgColor: string }) => {
@@ -1750,18 +1947,12 @@ function VoxelGame() {
     });
     engineRef.current?.upsertSignSprite(rec);
     socketRef.current?.emit('sign:set', rec);
-    void saveWorldObject('sign', key, rec);
+    void saveWorldObject('sign', key, rec, identity.playerId).catch((err) => {
+      console.error('Cloud sign save failed.', err);
+    });
     setActiveSignCoords(null);
     sfx.playPlace();
     showToast('Tabela saxlanıldı!');
-  };
-
-  const handleTeleportToFriend = () => {
-    const f = stats.nearestFriend;
-    if (!f) return;
-    engineRef.current?.spawnSafelyNear(f.x + 2, f.y + 1, f.z + 2);
-    setSettingsOpen(false);
-    showToast(`${f.name} yanına getdin!`);
   };
 
   const handlePickFromCatalog = (blockId: BlockId) => {
@@ -1776,9 +1967,12 @@ function VoxelGame() {
   };
 
   const filteredCatalog = useMemo(() => {
-    if (catalogTab === 'all') return PLACEABLE_BLOCKS;
-    return PLACEABLE_BLOCKS.filter((b) => b.category === catalogTab);
-  }, [catalogTab]);
+    const source = isOwner
+      ? Object.values(BLOCKS).filter((b) => b.id !== BLOCK_ID.AIR)
+      : PLACEABLE_BLOCKS;
+    if (catalogTab === 'all') return source;
+    return source.filter((b) => b.category === catalogTab);
+  }, [catalogTab, isOwner]);
 
   const anyModal =
     catalogOpen ||
@@ -1788,25 +1982,28 @@ function VoxelGame() {
     outfitOpen ||
     marketOpen ||
     inventoryOpen ||
+    ownerOpen ||
     Boolean(activeChestKey) ||
     Boolean(activeSignCoords);
 
-  const openModalExclusive = (target: 'catalog' | 'market' | 'clan' | 'chat' | 'outfit' | 'settings') => {
+  const openModalExclusive = (target: 'catalog' | 'market' | 'clan' | 'chat' | 'outfit' | 'settings' | 'owner' | 'inventory') => {
     setQuickMenuOpen(false);
     setInventoryOpen(false);
     setCatalogOpen(target === 'catalog' ? (v) => !v : false);
     setMarketOpen(target === 'market' ? (v) => !v : false);
+    setInventoryOpen(target === 'inventory' ? (v) => !v : false);
     setClanOpen(target === 'clan' ? (v) => !v : false);
     setChatOpen(target === 'chat' ? (v) => !v : false);
     setOutfitOpen(target === 'outfit' ? (v) => !v : false);
     setSettingsOpen(target === 'settings' ? (v) => !v : false);
+    setOwnerOpen(target === 'owner' ? (v) => !v : false);
     setActiveChestKey(null);
     setActiveSignCoords(null);
     if (target === 'clan') void loadAllClans().then(setClans).catch(() => {});
   };
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden bg-[#1a222d]">
+    <div className="relative h-full w-full overflow-hidden bg-[#1a222d]">
       {/* Isolated WebGL canvas mount */}
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
@@ -1825,7 +2022,7 @@ function VoxelGame() {
           style={{ top: 'calc(var(--tg-top-inset, 12px) + 54px)' }}
         >
           <div className="text-xs font-semibold">
-            <span className="text-red-400 font-bold">[{clanInvite.clanName.toUpperCase()}]</span> klanı səni dəvət edir
+            <span className="text-red-400 font-bold">{clanInvite.clanName}</span> klanı səni dəvət edir
             <div className="text-[11px] text-white/60 mt-0.5">Sahib: {clanInvite.ownerName}</div>
           </div>
           <div className="mt-2 flex gap-2">
@@ -1874,7 +2071,7 @@ function VoxelGame() {
 
             <div className="w-full rounded-xl bg-black/35 border border-white/15 px-3 py-2 flex items-center justify-between text-xs">
               <span className="truncate font-semibold text-white">
-                {clanName && <span className="text-red-400 mr-1.5">[{clanName.toUpperCase()}]</span>}
+                {clanName && <span className="text-red-400 mr-1.5">{clanName}</span>}
                 {playerName}
               </span>
               <span className="flex items-center gap-1 text-sky-300 font-mono-hud shrink-0 ml-2">
@@ -1899,6 +2096,17 @@ function VoxelGame() {
                 </button>
               ))}
             </div>
+
+            {isTouch && (
+              <button
+                type="button"
+                onClick={handlePrepareMobileScreen}
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-sky-200/50 bg-sky-500/15 hover:bg-sky-500/25 py-2.5 text-xs font-bold text-sky-100 transition-colors cursor-pointer"
+              >
+                <Maximize2 className="h-4 w-4" />
+                {t.fullscreenLandscape}
+              </button>
+            )}
 
             <button
               type="button"
@@ -1957,7 +2165,7 @@ function VoxelGame() {
 
           {clanName && (
             <div className="self-start rounded-md border border-red-500/35 bg-[#12161c]/85 px-2 py-0.5 text-[10px] font-bold tracking-wide text-red-400">
-              [{clanName.toUpperCase()}]
+              {clanName}
             </div>
           )}
         </div>
@@ -1999,38 +2207,27 @@ function VoxelGame() {
 
           <button
             type="button"
-            onClick={() => {
-              setQuickMenuOpen(false);
-              setCatalogOpen(false);
-              setSettingsOpen(false);
-              setClanOpen(false);
-              setChatOpen(false);
-              setOutfitOpen(false);
-              setMarketOpen(false);
-              setActiveChestKey(null);
-              setActiveSignCoords(null);
-              setInventoryOpen((v) => !v);
-            }}
-            title={t.inventory}
-            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
-              inventoryOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
-            }`}
-          >
-            <Package className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
             onClick={() => void handleToggleMic()}
             title={micOn ? t.micOn : t.micOff}
+            aria-label={micOn ? t.micOn : t.micOff}
             className={`relative flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
               micOn ? 'bg-emerald-600/35 text-emerald-300' : 'text-white/85 hover:bg-white/10'
             }`}
           >
             {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-            {micOn && (
-              <span className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            )}
+            {micOn && <span className="absolute bottom-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openModalExclusive('inventory')}
+            title="Inventory"
+            aria-label="Inventory"
+            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              inventoryOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
+            }`}
+          >
+            <Package className="h-4 w-4" />
           </button>
 
           <button
@@ -2043,6 +2240,19 @@ function VoxelGame() {
           >
             <Shield className="h-4 w-4" />
           </button>
+
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => openModalExclusive('owner')}
+              title="Sahib Paneli"
+              className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+                ownerOpen ? 'bg-amber-500/25 text-amber-300' : 'text-amber-400 hover:bg-amber-500/15'
+              }`}
+            >
+              <Crown className="h-4 w-4" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -2088,7 +2298,7 @@ function VoxelGame() {
         </div>
       )}
 
-      {/* Single-button Market / Chat / Mic quick menu */}
+      {/* Market and chat quick menu */}
       {!inLobby && quickMenuOpen && (
         <>
           <button
@@ -2321,7 +2531,7 @@ function VoxelGame() {
               {raidAlerts.map((a) => (
                 <div key={a.id} className="rounded-lg bg-red-500/15 border border-red-400/35 p-3 text-xs leading-relaxed">
                   {a.attackerClan && (
-                    <span className="font-bold text-red-400 mr-1">[{a.attackerClan.toUpperCase()}]</span>
+                    <span className="font-bold text-red-400 mr-1">{a.attackerClan}</span>
                   )}
                   <span className="font-bold text-white">{a.attackerName}</span>{' '}
                   {a.kind === 'bed_destroyed' ? t.raidBed : `${t.raidHouse} (${a.count}).`}
@@ -2439,10 +2649,6 @@ function VoxelGame() {
       )}
 
       {/* Inventory Modal (collected gold, silver, crops and items) */}
-      {inventoryOpen && (
-        <InventoryModal economy={economy} onClose={() => setInventoryOpen(false)} />
-      )}
-
       {/* Market Modal (Sell Silver/Gold, Buy Tools/Swords/Armor/Items) */}
       {marketOpen && (
         <MarketModal
@@ -2451,6 +2657,10 @@ function VoxelGame() {
           onBuy={handleBuy}
           onClose={() => setMarketOpen(false)}
         />
+      )}
+
+      {inventoryOpen && (
+        <InventoryModal economy={economy} onClose={() => setInventoryOpen(false)} />
       )}
 
       {/* 20-Slot Stackable Chest Modal */}
@@ -2722,16 +2932,6 @@ function VoxelGame() {
                 </button>
               </div>
 
-              {stats.nearestFriend && (
-                <button
-                  type="button"
-                  onClick={handleTeleportToFriend}
-                  className="w-full flex items-center justify-center gap-2 rounded-lg bg-sky-600/90 hover:bg-sky-500 py-2 text-xs font-bold text-white cursor-pointer"
-                >
-                  <Compass className="h-4 w-4" /> Dostun yanına get ({stats.nearestFriend.name} • {stats.nearestFriend.dist}m)
-                </button>
-              )}
-
               <button
                 type="button"
                 onClick={() => {
@@ -2754,6 +2954,196 @@ function VoxelGame() {
                 <Home className="h-4 w-4 text-sky-300" />
                 {homeBed.hasBed ? t.returnBed : t.returnHome}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Owner Admin Panel (strictly Telegram ID 976640409) */}
+      {isOwner && ownerOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setOwnerOpen(false)}
+        >
+          <div
+            className="mc-panel w-full max-w-md rounded-xl border border-amber-400/50 p-4 sm:p-5 text-white space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
+              <div className="flex items-center gap-2 text-amber-300">
+                <Crown className="h-5 w-5" />
+                <h2 className="font-pixel text-sm">SAHİB PANELİ</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOwnerOpen(false)}
+                className="mc-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !ownerGod;
+                  setOwnerGod(next);
+                  socketRef.current?.emit('owner:god_mode', { enabled: next });
+                  if (next) {
+                    hpRef.current = 100;
+                    setHp(100);
+                  }
+                  showToast(next ? 'Ölümsüzlük: AÇIQ' : 'Ölümsüzlük: BAĞLI');
+                }}
+                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                  ownerGod
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/15 bg-white/5 text-white/80'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4" /> Ölümsüzlük (God Mode)
+                </span>
+                <span>{ownerGod ? 'AÇIQ' : 'BAĞLI'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !ownerOneHit;
+                  setOwnerOneHit(next);
+                  engineRef.current?.setOwnerOneHit(next);
+                  showToast(next ? '1 zərbə ilə qırma: AÇIQ' : '1 zərbə ilə qırma: BAĞLI');
+                }}
+                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                  ownerOneHit
+                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                    : 'border-white/15 bg-white/5 text-white/80'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Zap className="h-4 w-4" /> Hər şeyi 1 zərbə ilə qır
+                </span>
+                <span>{ownerOneHit ? 'AÇIQ' : 'BAĞLI'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !ownerFly;
+                  setOwnerFly(next);
+                  engineRef.current?.setOwnerFly(next);
+                  showToast(next ? 'Uçuş: AÇIQ (Space / Shift)' : 'Uçuş: BAĞLI');
+                }}
+                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                  ownerFly
+                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
+                    : 'border-white/15 bg-white/5 text-white/80'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Feather className="h-4 w-4" /> Uçuş rejimi (Fly)
+                </span>
+                <span>{ownerFly ? 'AÇIQ' : 'BAĞLI'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  hpRef.current = 100;
+                  setHp(100);
+                  socketRef.current?.emit('player:heal', { amount: 20 });
+                  showToast('Canınız 100 oldu!');
+                }}
+                className="mc-btn rounded-lg py-2 text-xs font-semibold text-emerald-300 cursor-pointer"
+              >
+                Özümü sağalt
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  socketRef.current?.emit('owner:heal_all');
+                  showToast('Hamı sağaldıldı!');
+                }}
+                className="mc-btn rounded-lg py-2 text-xs font-semibold text-sky-300 cursor-pointer"
+              >
+                Hamını sağalt
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEconomy((prev) => {
+                    const next: PlayerEconomy = {
+                      ...prev,
+                      coins: Math.max(prev.coins, 999999),
+                      pickaxeTier: 3,
+                      swordTier: 3,
+                      armorTier: 3,
+                    };
+                    saveEconomy(next);
+                    return next;
+                  });
+                  socketRef.current?.emit('player:armor', { tier: 3 });
+                  showToast('999,999 qızıl + Almaz set verildi!');
+                }}
+                className="col-span-2 rounded-lg bg-amber-500/90 hover:bg-amber-400 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+              >
+                999,999 qızıl + Almaz Kazma / Qılınc / Zireh
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-white/75">
+                Onlayn oyunçular ({onlinePlayers.length})
+              </div>
+              <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                {onlinePlayers.length === 0 ? (
+                  <p className="text-[11px] text-white/50 py-2 text-center">Başqa onlayn oyunçu yoxdur.</p>
+                ) : (
+                  onlinePlayers.map((p) => (
+                    <div
+                      key={p.socketId}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5"
+                    >
+                      <span className="text-xs text-white truncate">
+                        {p.clanName && <span className="text-red-400 font-semibold mr-1">{p.clanName}</span>}
+                        {p.name}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const pos = engineRef.current?.getRemotePlayerPosition(p.socketId);
+                            if (pos) {
+                              engineRef.current?.teleportTo(pos.x + 1.5, pos.y + 0.5, pos.z + 1.5);
+                              setOwnerOpen(false);
+                              showToast(`${p.name} yanına getdin!`);
+                            } else {
+                              showToast('Oyunçunun yeri hələ alınmayıb.');
+                            }
+                          }}
+                          className="rounded-md bg-sky-600 hover:bg-sky-500 px-2 py-1 text-[10px] font-bold text-white cursor-pointer"
+                        >
+                          TP
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            socketRef.current?.emit('owner:kick', { targetSocketId: p.socketId });
+                            showToast(`${p.name} oyundan çıxarıldı.`);
+                          }}
+                          className="rounded-md bg-red-600 hover:bg-red-500 px-2 py-1 text-[10px] font-bold text-white cursor-pointer"
+                        >
+                          Kick
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </div>
         </div>

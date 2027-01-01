@@ -52,7 +52,7 @@ export function ChatDrawer({ messages, onSend, onClose }: ChatDrawerProps) {
                 <span className="text-amber-300 font-semibold">{m.text}</span>
               ) : (
                 <>
-                  {m.clanName && <span className="font-bold text-red-400 mr-1">[{m.clanName.toUpperCase()}]</span>}
+                  {m.clanName && <span className="font-bold text-red-400 mr-1">{m.clanName}</span>}
                   <span className="font-semibold text-sky-300 mr-1.5">{m.senderName}:</span>
                   <span className="text-white/90">{m.text}</span>
                 </>

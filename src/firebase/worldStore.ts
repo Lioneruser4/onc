@@ -27,6 +27,7 @@ export interface PlayerProfile {
   clanId: string;
   clanName: string;
   skin?: string;
+  economyJson?: string;
   hasBed: boolean;
   bedX: number;
   bedY: number;
@@ -97,9 +98,18 @@ export function makeClanId(name: string): string {
 }
 
 // Local instant backup
-export function loadLocalDeltas(): ChunkDeltaMap {
+function playerStorageKey(baseKey: string, playerId?: string): string {
+  return playerId ? `${baseKey}_${playerId}` : baseKey;
+}
+
+export function loadLocalDeltas(playerId?: string): ChunkDeltaMap {
   try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    const key = playerStorageKey(LOCAL_STORAGE_KEY, playerId);
+    let raw = window.localStorage.getItem(key);
+    if (!raw && playerId) {
+      raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (raw) window.localStorage.setItem(key, raw);
+    }
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
@@ -113,27 +123,30 @@ export function loadLocalDeltas(): ChunkDeltaMap {
   }
 }
 
-export function saveLocalDeltas(deltas: ChunkDeltaMap): void {
+export function saveLocalDeltas(deltas: ChunkDeltaMap, playerId?: string): void {
   try {
-    window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(deltas));
+    window.localStorage.setItem(playerStorageKey(LOCAL_STORAGE_KEY, playerId), JSON.stringify(deltas));
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function clearLocalDeltas(): void {
+export function clearLocalDeltas(playerId?: string): void {
   try {
-    window.localStorage.removeItem(LOCAL_STORAGE_KEY);
+    window.localStorage.removeItem(playerStorageKey(LOCAL_STORAGE_KEY, playerId));
   } catch {
     // Ignore
   }
 }
 
-export function loadLocalProfile(): Partial<PlayerProfile> | null {
+export function loadLocalProfile(playerId?: string): Partial<PlayerProfile> | null {
   try {
-    const raw = window.localStorage.getItem(LOCAL_PROFILE_KEY);
+    const key = playerId ? `${LOCAL_PROFILE_KEY}_${playerId}` : LOCAL_PROFILE_KEY;
+    const raw = window.localStorage.getItem(key) ?? (playerId ? null : window.localStorage.getItem(LOCAL_PROFILE_KEY));
     if (!raw) return null;
-    return JSON.parse(raw) as Partial<PlayerProfile>;
+    const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
+    if (playerId && parsed.playerId && parsed.playerId !== playerId) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -141,24 +154,64 @@ export function loadLocalProfile(): Partial<PlayerProfile> | null {
 
 export function saveLocalProfile(profile: PlayerProfile): void {
   try {
-    window.localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(profile));
+    window.localStorage.setItem(`${LOCAL_PROFILE_KEY}_${profile.playerId}`, JSON.stringify(profile));
   } catch {
     // Ignore
   }
 }
 
-// Shared minimal world chunks (only non-terrain deltas!)
-export async function loadSharedChunks(): Promise<ChunkDeltaMap> {
+function timestampMillis(value: unknown): number {
+  if (value && typeof value === 'object' && 'toMillis' in value && typeof value.toMillis === 'function') {
+    return value.toMillis();
+  }
+  return 0;
+}
+
+// Migrate account-specific chunks created by older clients into one canonical world.
+export async function loadSharedChunks(playerId: string): Promise<ChunkDeltaMap> {
   const path = 'shared_chunks';
   try {
-    const snap = await getDocs(collection(db, path));
-    const result: ChunkDeltaMap = {};
-    snap.forEach((docSnap) => {
-      const data = docSnap.data();
-      if (typeof data.encodedDeltas === 'string' && data.encodedDeltas.length > 0) {
-        result[docSnap.id] = data.encodedDeltas;
+    const sharedSnap = await getDocs(collection(db, path));
+    const playerSnap = await getDocs(collection(db, 'players', playerId, 'world_chunks')).catch((err) => {
+      console.error('Could not read legacy account world chunks; using the shared world.', err);
+      return null;
+    });
+    const chunks = new Map<string, { data: Record<string, unknown>; updatedAt: number; fromPlayer: boolean }>();
+    sharedSnap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      if (typeof data.encodedDeltas === 'string') {
+        chunks.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: false });
       }
     });
+    playerSnap?.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      const current = chunks.get(docSnap.id);
+      if (typeof data.encodedDeltas === 'string' && (!current || timestampMillis(data.updatedAt) >= current.updatedAt)) {
+        chunks.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: true });
+      }
+    });
+
+    const result: ChunkDeltaMap = {};
+    const migrated = Array.from(chunks.entries()).filter(([, chunk]) => chunk.fromPlayer);
+    chunks.forEach(({ data }, key) => {
+      result[key] = data.encodedDeltas as string;
+    });
+
+    try {
+      for (let offset = 0; offset < migrated.length; offset += 450) {
+        const batch = writeBatch(db);
+        for (const [key, chunk] of migrated.slice(offset, offset + 450)) {
+          batch.set(doc(db, path, key), {
+            ...chunk.data,
+            updatedBy: playerId.slice(0, 48),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      console.error('Could not migrate legacy account chunks into the shared world.', err);
+    }
     return result;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
@@ -172,23 +225,32 @@ export async function saveSharedDirtyChunks(
   if (dirtyChunks.size === 0) return;
   const path = 'shared_chunks';
   try {
-    const batch = writeBatch(db);
+    const writes: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
     dirtyChunks.forEach((entries, chunkKey) => {
       const coords = parseChunkKey(chunkKey);
       if (!coords) return;
       const encoded = encodeChunkDeltas(entries);
       if (encoded.length > MAX_ENCODED_LEN) return;
       const ref = doc(db, path, chunkKey);
-      batch.set(ref, {
-        cx: coords.cx,
-        cz: coords.cz,
-        encodedDeltas: encoded,
-        count: entries.size,
-        updatedBy: playerId.slice(0, 48),
-        updatedAt: serverTimestamp(),
+      writes.push({
+        ref,
+        data: {
+          cx: coords.cx,
+          cz: coords.cz,
+          encodedDeltas: encoded,
+          count: entries.size,
+          updatedBy: playerId.slice(0, 48),
+          updatedAt: serverTimestamp(),
+        },
       });
     });
-    await batch.commit();
+    for (let offset = 0; offset < writes.length; offset += 450) {
+      const batch = writeBatch(db);
+      for (const write of writes.slice(offset, offset + 450)) {
+        batch.set(write.ref, write.data);
+      }
+      await batch.commit();
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -207,6 +269,7 @@ export async function loadPlayerProfile(playerId: string): Promise<PlayerProfile
       clanId: String(d.clanId || ''),
       clanName: String(d.clanName || ''),
       skin: typeof d.skin === 'string' ? d.skin : '',
+      economyJson: typeof d.economyJson === 'string' ? d.economyJson : '',
       hasBed: Boolean(d.hasBed),
       bedX: Number(d.bedX || 0),
       bedY: Number(d.bedY || 23),
@@ -227,6 +290,7 @@ export async function savePlayerProfile(profile: PlayerProfile): Promise<void> {
       clanId: profile.clanId.slice(0, 40),
       clanName: profile.clanName.slice(0, 20),
       skin: (profile.skin || '').slice(0, 42),
+      economyJson: (profile.economyJson || '').slice(0, 1024),
       hasBed: Boolean(profile.hasBed),
       bedX: Math.max(-512, Math.min(512, Math.round(profile.bedX))),
       bedY: Math.max(0, Math.min(128, Math.round(profile.bedY))),
@@ -424,42 +488,78 @@ export async function saveWorldObject(
   kind: 'chest' | 'sign' | 'flag',
   coordKey: string,
   payload: unknown,
+  playerId: string,
 ): Promise<void> {
   const safeKey = `${kind}_${coordKey}`.replace(/[^a-zA-Z0-9_,-]/g, '').slice(0, 64);
+  const path = `world_objects/${safeKey}`;
   try {
     await setDoc(doc(db, 'world_objects', safeKey), {
       kind,
       payloadJson: JSON.stringify(payload).slice(0, 8000),
+      updatedBy: playerId.slice(0, 48),
       updatedAt: serverTimestamp(),
     });
-  } catch {
-    // Local backup already saved synchronously
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-export async function loadAllWorldObjects(): Promise<{
+export async function loadAllWorldObjects(playerId: string): Promise<{
   chests: Record<string, unknown>;
   signs: Record<string, unknown>;
   flags: Record<string, unknown>;
 }> {
   const out = { chests: {} as Record<string, unknown>, signs: {} as Record<string, unknown>, flags: {} as Record<string, unknown> };
   try {
-    const snap = await getDocs(collection(db, 'world_objects'));
-    snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      if (typeof d.payloadJson !== 'string') return;
-      try {
-        const parsed: unknown = JSON.parse(d.payloadJson);
-        const rawKey = docSnap.id.replace(/^(chest|sign|flag)_/, '');
-        if (d.kind === 'chest') out.chests[rawKey] = parsed;
-        else if (d.kind === 'sign') out.signs[rawKey] = parsed;
-        else if (d.kind === 'flag') out.flags[rawKey] = parsed;
-      } catch {
-        // Skip malformed payload
+    const legacySnap = await getDocs(collection(db, 'world_objects'));
+    const playerSnap = await getDocs(collection(db, 'players', playerId, 'world_objects')).catch((err) => {
+      console.error('Could not read legacy account world objects; using shared objects.', err);
+      return null;
+    });
+    const records = new Map<string, { data: Record<string, unknown>; updatedAt: number; fromPlayer: boolean }>();
+    legacySnap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      records.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: false });
+    });
+    const migrated: Array<[string, Record<string, unknown>]> = [];
+    playerSnap?.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      const current = records.get(docSnap.id);
+      if (!current || timestampMillis(data.updatedAt) >= current.updatedAt) {
+        records.set(docSnap.id, { data, updatedAt: timestampMillis(data.updatedAt), fromPlayer: true });
+        migrated.push([docSnap.id, data]);
       }
     });
-  } catch {
-    // Fallback to local cache seamlessly
+    const writes = migrated.filter(([key]) => records.get(key)?.fromPlayer);
+    try {
+      for (let offset = 0; offset < writes.length; offset += 450) {
+        const batch = writeBatch(db);
+        for (const [key, data] of writes.slice(offset, offset + 450)) {
+          batch.set(doc(db, 'world_objects', key), {
+            ...data,
+            updatedBy: playerId.slice(0, 48),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      console.error('Could not migrate legacy account world objects.', err);
+    }
+    records.forEach(({ data: d }, key) => {
+        if (typeof d.payloadJson !== 'string') return;
+        try {
+          const parsed: unknown = JSON.parse(d.payloadJson);
+          const rawKey = key.replace(/^(chest|sign|flag)_/, '');
+          if (d.kind === 'chest') out.chests[rawKey] = parsed;
+          else if (d.kind === 'sign') out.signs[rawKey] = parsed;
+          else if (d.kind === 'flag') out.flags[rawKey] = parsed;
+        } catch {
+          // Skip malformed payload
+        }
+    });
+  } catch (err) {
+    console.error('Unable to load saved world objects.', err);
   }
   return out;
 }

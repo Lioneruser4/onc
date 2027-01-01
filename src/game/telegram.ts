@@ -15,10 +15,10 @@ interface SafeInset {
 interface TelegramWebApp {
   ready?: () => void;
   expand?: () => void;
-  requestFullscreen?: () => void;
-  exitFullscreen?: () => void;
+  requestFullscreen?: () => void | Promise<void>;
   disableVerticalSwipes?: () => void;
-  lockOrientation?: (orientation?: 'portrait' | 'landscape') => void;
+  lockOrientation?: () => void;
+  unlockOrientation?: () => void;
   isVersionAtLeast?: (version: string) => boolean;
   isFullscreen?: boolean;
   safeAreaInset?: SafeInset;
@@ -48,6 +48,13 @@ declare global {
 const LOCAL_ID_KEY = 'craftworld_player_id_v1';
 const LOCAL_NAME_KEY = 'craftworld_player_name_v1';
 
+export const OWNER_TELEGRAM_ID = '976640409';
+export const OWNER_PLAYER_ID = `tg_${OWNER_TELEGRAM_ID}`;
+
+export function isOwnerPlayer(playerId: string): boolean {
+  return playerId === OWNER_PLAYER_ID;
+}
+
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
 }
@@ -68,54 +75,127 @@ export function isTouchDevice(): boolean {
 export function syncTelegramSafeArea(): void {
   const tg = window.Telegram?.WebApp;
   const root = document.documentElement;
+  const rotatedPortrait = isTouchDevice() && window.innerHeight > window.innerWidth;
   if (tg) {
-    const topSafe = (tg.safeAreaInset?.top ?? 0) + (tg.contentSafeAreaInset?.top ?? 0);
-    const botSafe = Math.max(tg.safeAreaInset?.bottom ?? 0, tg.contentSafeAreaInset?.bottom ?? 0);
-    const leftSafe = Math.max(tg.safeAreaInset?.left ?? 0, tg.contentSafeAreaInset?.left ?? 0);
-    const rightSafe = Math.max(tg.safeAreaInset?.right ?? 0, tg.contentSafeAreaInset?.right ?? 0);
-    // Keep HUD buttons at the very top edge (just below the phone safe area)
-    root.style.setProperty('--tg-top-inset', `${Math.max(4, topSafe + 2)}px`);
-    root.style.setProperty('--tg-bottom-inset', `${Math.max(10, botSafe)}px`);
-    root.style.setProperty('--tg-left-inset', `${Math.max(10, leftSafe)}px`);
-    root.style.setProperty('--tg-right-inset', `${Math.max(10, rightSafe)}px`);
+    const rawTop = (tg.safeAreaInset?.top ?? 0) + (tg.contentSafeAreaInset?.top ?? 0);
+    const rawBot = Math.max(tg.safeAreaInset?.bottom ?? 0, tg.contentSafeAreaInset?.bottom ?? 0);
+    const rawLeft = Math.max(tg.safeAreaInset?.left ?? 0, tg.contentSafeAreaInset?.left ?? 0);
+    const rawRight = Math.max(tg.safeAreaInset?.right ?? 0, tg.contentSafeAreaInset?.right ?? 0);
+    if (rotatedPortrait) {
+      // Root is rotated 90deg clockwise: portrait top maps to game left edge, portrait bottom to game right edge
+      root.style.setProperty('--tg-top-inset', `${Math.max(8, rawRight + 6)}px`);
+      root.style.setProperty('--tg-bottom-inset', `${Math.max(10, rawLeft + 6)}px`);
+      root.style.setProperty('--tg-left-inset', `${Math.max(12, rawTop + 4)}px`);
+      root.style.setProperty('--tg-right-inset', `${Math.max(12, rawBot + 6)}px`);
+    } else {
+      root.style.setProperty('--tg-top-inset', `${Math.max(6, rawTop + 4)}px`);
+      root.style.setProperty('--tg-bottom-inset', `${Math.max(10, rawBot)}px`);
+      root.style.setProperty('--tg-left-inset', `${Math.max(10, rawLeft)}px`);
+      root.style.setProperty('--tg-right-inset', `${Math.max(10, rawRight)}px`);
+    }
   } else {
-    root.style.setProperty('--tg-top-inset', '4px');
+    root.style.setProperty('--tg-top-inset', '6px');
     root.style.setProperty('--tg-bottom-inset', '12px');
     root.style.setProperty('--tg-left-inset', '12px');
     root.style.setProperty('--tg-right-inset', '12px');
   }
 }
 
-export function tryLockLandscape(): void {
-  try {
-    const tg = window.Telegram?.WebApp;
-    const ok = !tg?.isVersionAtLeast || tg.isVersionAtLeast('8.0');
-    if (ok) tg?.lockOrientation?.('landscape');
-  } catch {
-    // Older Telegram clients do not support orientation lock
-  }
-  try {
-    const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
-    if (orient && typeof orient.lock === 'function') {
-      void orient.lock('landscape').catch(() => {});
+let orientationLockAttempted = false;
+
+export function lockIfLandscape(): void {
+  const tg = window.Telegram?.WebApp;
+  if (tg && window.innerWidth > window.innerHeight) {
+    try {
+      tg.lockOrientation?.();
+    } catch {
+      // Ignore on unsupported clients
     }
+  }
+}
+
+export function tryLockLandscape(): void {
+  const tg = window.Telegram?.WebApp;
+  // Already physically landscape -> lock Telegram container here so it stays sideways
+  if (window.innerWidth > window.innerHeight) {
+    lockIfLandscape();
+    return;
+  }
+
+  // CRITICAL: tg.lockOrientation() freezes the CURRENT orientation!
+  // If we are still portrait, UNLOCK first so the WebView is actually allowed to rotate sideways.
+  try {
+    tg?.unlockOrientation?.();
   } catch {
-    // Orientation lock may not be permitted in restricted webviews
+    // Older Telegram clients do not support unlockOrientation
+  }
+
+  const attemptLock = () => {
+    try {
+      const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+      if (orient && typeof orient.lock === 'function') {
+        void orient
+          .lock('landscape')
+          .then(() => {
+            orientationLockAttempted = true;
+            window.setTimeout(lockIfLandscape, 150);
+          })
+          .catch(() => {
+            // Try again once fullscreen settles
+          });
+      }
+    } catch {
+      // Restricted webview
+    }
+  };
+
+  attemptLock();
+  if (!orientationLockAttempted) {
+    window.setTimeout(() => {
+      if (window.innerWidth > window.innerHeight) lockIfLandscape();
+      else attemptLock();
+    }, 280);
   }
 }
 
 let fullscreenListenersBound = false;
+let browserFullscreenRequestPending = false;
+let telegramFullscreenRequestPending = false;
 
-function requestTgFullscreen(tg: TelegramWebApp | undefined): void {
-  if (!tg) return;
+function requestBrowserDocumentFullscreen(): void {
+  if (document.fullscreenElement || browserFullscreenRequestPending) return;
+  try {
+    const request = document.documentElement.requestFullscreen?.({ navigationUI: 'hide' });
+    if (!request) return;
+    browserFullscreenRequestPending = true;
+    void request.catch(() => {}).finally(() => {
+      browserFullscreenRequestPending = false;
+    });
+  } catch {
+    browserFullscreenRequestPending = false;
+  }
+}
+
+function requestTelegramFullscreen(tg: TelegramWebApp): boolean {
+  if (tg.isFullscreen || telegramFullscreenRequestPending) return true;
   try {
     tg.expand?.();
-    tg.disableVerticalSwipes?.();
-    if ((!tg.isVersionAtLeast || tg.isVersionAtLeast('8.0')) && !tg.isFullscreen) {
-      tg.requestFullscreen?.();
+    if (typeof tg.requestFullscreen !== 'function') return true;
+    const request = tg.requestFullscreen();
+    telegramFullscreenRequestPending = true;
+    if (request && typeof request.then === 'function') {
+      void request.catch(() => {}).finally(() => {
+        telegramFullscreenRequestPending = false;
+      });
+    } else {
+      window.setTimeout(() => {
+        telegramFullscreenRequestPending = false;
+      }, 500);
     }
+    return true;
   } catch {
-    // Ignore older Telegram clients
+    telegramFullscreenRequestPending = false;
+    return false;
   }
 }
 
@@ -124,63 +204,56 @@ export function initTelegramFullscreen(): void {
   if (tg) {
     try {
       tg.ready?.();
-      requestTgFullscreen(tg);
+      tg.disableVerticalSwipes?.();
       if (!fullscreenListenersBound) {
         fullscreenListenersBound = true;
-        tg.onEvent?.('safeAreaChanged', syncTelegramSafeArea);
-        tg.onEvent?.('contentSafeAreaChanged', syncTelegramSafeArea);
-        tg.onEvent?.('fullscreenChanged', syncTelegramSafeArea);
-        tg.onEvent?.('viewportChanged', syncTelegramSafeArea);
+        const onChange = () => {
+          syncTelegramSafeArea();
+          if (window.innerWidth > window.innerHeight) lockIfLandscape();
+        };
+        tg.onEvent?.('safeAreaChanged', onChange);
+        tg.onEvent?.('contentSafeAreaChanged', onChange);
+        tg.onEvent?.('fullscreenChanged', () => {
+          onChange();
+          tryLockLandscape();
+        });
+        tg.onEvent?.('viewportChanged', onChange);
+        tg.onEvent?.('activated', () => {
+          requestTelegramFullscreen(tg);
+          onChange();
+          tryLockLandscape();
+        });
       }
     } catch {
       // Fallback cleanly in older Telegram clients
     }
   }
-  // Also go fullscreen when opened from any normal browser / Telegram web
-  try {
-    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-      void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
-    }
-  } catch {
-    // Fullscreen needs a user gesture on some browsers; retried on first tap
-  }
+  if (tg) requestTelegramFullscreen(tg);
+  else requestBrowserDocumentFullscreen();
   syncTelegramSafeArea();
   tryLockLandscape();
 }
 
 export function ensureFullscreen(): void {
   const tg = window.Telegram?.WebApp;
-  try {
-    tg?.expand?.();
-    requestTgFullscreen(tg);
-    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-      void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
-    }
-  } catch {
-    // Ignore restricted frames
-  }
+  if (tg) requestTelegramFullscreen(tg);
+  else requestBrowserDocumentFullscreen();
   syncTelegramSafeArea();
   tryLockLandscape();
 }
 
 export function requestBrowserFullscreen(): void {
   const tg = window.Telegram?.WebApp;
-  if (tg?.requestFullscreen) {
-    try {
-      requestTgFullscreen(tg);
+  if (tg) {
+    if (requestTelegramFullscreen(tg)) {
       syncTelegramSafeArea();
       tryLockLandscape();
       return;
-    } catch {
-      // Fall through to standard Fullscreen API
     }
   }
   try {
     if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.().then(() => {
-        tryLockLandscape();
-        syncTelegramSafeArea();
-      }).catch(() => {});
+      requestBrowserDocumentFullscreen();
     } else {
       void document.exitFullscreen?.();
     }
@@ -266,7 +339,7 @@ export function getPlayerIdentity(): PlayerIdentity {
   if (tgUser && tgUser.id) {
     const playerId = sanitizeId(`tg_${tgUser.id}`);
     const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
-    const name = sanitizeName(tgUser.username || fullName || `User${tgUser.id}`);
+    const name = sanitizeName(fullName || tgUser.username || `User${tgUser.id}`);
     return {
       playerId,
       name,
