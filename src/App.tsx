@@ -606,16 +606,23 @@ function VoxelGame() {
       engine.spawnSafelyNear(localProf.bedX, localProf.bedY, localProf.bedZ);
     }
 
-    // 2. Connect EVERY device (Telegram phone, PC, browser, GitHub Pages) to the SAME shared multiplayer server
+    // 2. Connect EVERY device to the SAME shared Render server
     const envServer = (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim().replace(/\/+$/, '');
-    const serverUrl = envServer || DEFAULT_RENDER_URL;
-    const socket = io(serverUrl, {
+    const primaryUrl = envServer || DEFAULT_RENDER_URL;
+    const socket = io(primaryUrl, {
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1200,
       reconnectionDelayMax: 5000,
       timeout: 15000,
+    });
+    let renderFailCount = 0;
+    socket.on('connect_error', () => {
+      renderFailCount++;
+      if (renderFailCount === 2) {
+        showToast('Sunucuya bağlanıla bilmədi — Render servisini yoxlayın / açın.');
+      }
     });
     socketRef.current = socket;
     voice.attachSocket(socket);

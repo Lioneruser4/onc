@@ -18,6 +18,8 @@ interface TelegramWebApp {
   requestFullscreen?: () => void;
   disableVerticalSwipes?: () => void;
   lockOrientation?: () => void;
+  unlockOrientation?: () => void;
+  isVersionAtLeast?: (version: string) => boolean;
   isFullscreen?: boolean;
   safeAreaInset?: SafeInset;
   contentSafeAreaInset?: SafeInset;
@@ -84,19 +86,60 @@ export function syncTelegramSafeArea(): void {
   }
 }
 
-export function tryLockLandscape(): void {
-  try {
-    window.Telegram?.WebApp?.lockOrientation?.();
-  } catch {
-    // Older Telegram clients do not support orientation lock
-  }
-  try {
-    const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
-    if (orient && typeof orient.lock === 'function') {
-      void orient.lock('landscape').catch(() => {});
+let orientationLockAttempted = false;
+
+export function lockIfLandscape(): void {
+  const tg = window.Telegram?.WebApp;
+  if (tg && window.innerWidth > window.innerHeight) {
+    try {
+      tg.lockOrientation?.();
+    } catch {
+      // Ignore on unsupported clients
     }
+  }
+}
+
+export function tryLockLandscape(): void {
+  const tg = window.Telegram?.WebApp;
+  // Already physically landscape -> lock Telegram container here so it stays sideways
+  if (window.innerWidth > window.innerHeight) {
+    lockIfLandscape();
+    return;
+  }
+
+  // CRITICAL: tg.lockOrientation() freezes the CURRENT orientation!
+  // If we are still portrait, UNLOCK first so the WebView is actually allowed to rotate sideways.
+  try {
+    tg?.unlockOrientation?.();
   } catch {
-    // Orientation lock may not be permitted in restricted webviews
+    // Older Telegram clients do not support unlockOrientation
+  }
+
+  const attemptLock = () => {
+    try {
+      const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+      if (orient && typeof orient.lock === 'function') {
+        void orient
+          .lock('landscape')
+          .then(() => {
+            orientationLockAttempted = true;
+            window.setTimeout(lockIfLandscape, 150);
+          })
+          .catch(() => {
+            // Try again once fullscreen settles
+          });
+      }
+    } catch {
+      // Restricted webview
+    }
+  };
+
+  attemptLock();
+  if (!orientationLockAttempted) {
+    window.setTimeout(() => {
+      if (window.innerWidth > window.innerHeight) lockIfLandscape();
+      else attemptLock();
+    }, 280);
   }
 }
 
@@ -109,13 +152,21 @@ export function initTelegramFullscreen(): void {
       tg.ready?.();
       tg.expand?.();
       tg.disableVerticalSwipes?.();
-      tg.requestFullscreen?.();
+      const canFs = typeof tg.isVersionAtLeast === 'function' ? tg.isVersionAtLeast('8.0') : Boolean(tg.requestFullscreen);
+      if (canFs) tg.requestFullscreen?.();
       if (!fullscreenListenersBound) {
         fullscreenListenersBound = true;
-        tg.onEvent?.('safeAreaChanged', syncTelegramSafeArea);
-        tg.onEvent?.('contentSafeAreaChanged', syncTelegramSafeArea);
-        tg.onEvent?.('fullscreenChanged', syncTelegramSafeArea);
-        tg.onEvent?.('viewportChanged', syncTelegramSafeArea);
+        const onChange = () => {
+          syncTelegramSafeArea();
+          if (window.innerWidth > window.innerHeight) lockIfLandscape();
+        };
+        tg.onEvent?.('safeAreaChanged', onChange);
+        tg.onEvent?.('contentSafeAreaChanged', onChange);
+        tg.onEvent?.('fullscreenChanged', () => {
+          onChange();
+          tryLockLandscape();
+        });
+        tg.onEvent?.('viewportChanged', onChange);
       }
     } catch {
       // Fallback cleanly in older Telegram clients
