@@ -2238,7 +2238,7 @@ function VoxelGame() {
       {/* Top-Right Cohesive Grouped Toolbar (positioned safely below Telegram UI capsule) */}
       {!inLobby && (
         <div
-          className="fixed z-20 flex items-center divide-x divide-white/10 rounded-xl border border-white/15 bg-[#12161c]/88 shadow-lg overflow-hidden"
+          className="fixed z-20 flex items-center divide-x-2 divide-[#0b0e12] mc-toolbar overflow-hidden"
           style={{ top: 'var(--tg-top-inset, 12px)', right: 'var(--tg-right-inset, 12px)' }}
         >
           <button
@@ -2372,7 +2372,7 @@ function VoxelGame() {
             onClick={() => setQuickMenuOpen(false)}
           />
           <div
-            className="fixed z-30 flex flex-col gap-1 rounded-xl border border-white/15 bg-[#12161c]/95 p-1.5 shadow-xl"
+            className="fixed z-30 flex flex-col gap-1 mc-panel p-1.5"
             style={{
               top: 'calc(var(--tg-top-inset, 12px) + 44px)',
               right: 'var(--tg-right-inset, 12px)',
@@ -2468,7 +2468,7 @@ function VoxelGame() {
             <button
               type="button"
               onClick={startBedSave}
-              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-red-300/70 bg-red-600/90 hover:bg-red-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-xl cursor-pointer"
+              className="pointer-events-auto flex items-center gap-2 mc-act mc-act-red px-3.5 py-1.5 text-xs font-bold cursor-pointer"
             >
               <BedDouble className="h-4 w-4" /> {t.saveBed} [B]
             </button>
@@ -2478,7 +2478,7 @@ function VoxelGame() {
             <button
               type="button"
               onClick={() => setActiveChestKey(`${stats.lookingAtChest!.x},${stats.lookingAtChest!.y},${stats.lookingAtChest!.z}`)}
-              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-700/90 hover:bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xl cursor-pointer"
+              className="pointer-events-auto flex items-center gap-2 mc-act mc-act-gold px-3.5 py-1.5 text-xs font-bold cursor-pointer"
             >
               <Package className="h-4 w-4" /> Sandığı Aç
             </button>
@@ -2488,7 +2488,7 @@ function VoxelGame() {
             <button
               type="button"
               onClick={() => setActiveSignCoords({ wx: stats.lookingAtSign!.x, wy: stats.lookingAtSign!.y, wz: stats.lookingAtSign!.z })}
-              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-white/40 bg-[#12161c]/90 hover:bg-[#1e242d] px-3.5 py-1.5 text-xs font-bold text-amber-200 shadow-xl cursor-pointer"
+              className="pointer-events-auto flex items-center gap-2 mc-act mc-act-stone px-3.5 py-1.5 text-xs font-bold cursor-pointer"
             >
               <Type className="h-4 w-4" /> Tabelanı Düzəlt
             </button>
@@ -2504,7 +2504,7 @@ function VoxelGame() {
           className="pointer-events-none fixed left-1/2 z-20 -translate-x-1/2"
           style={{ top: 'var(--tg-top-inset, 12px)' }}
         >
-          <div className="flex items-center gap-1.5 rounded-full bg-black/65 border border-white/15 px-2.5 py-1">
+          <div className="flex items-center gap-1.5 rounded-lg bg-[#20252d] border-2 border-[#0b0e12] px-2.5 py-1 shadow-[inset_0_2px_0_rgba(255,255,255,0.12),inset_0_-2px_0_rgba(0,0,0,0.45)]">
             <Heart className="h-3.5 w-3.5 text-red-500 fill-red-500 shrink-0" />
             <div className="w-24 sm:w-36 h-2 rounded-full bg-white/15 overflow-hidden">
               <div
@@ -2542,7 +2542,7 @@ function VoxelGame() {
           className="fixed inset-x-0 z-20 flex justify-center px-2"
           style={{ bottom: 'var(--tg-bottom-inset, 10px)' }}
         >
-          <div className="flex items-center gap-1 rounded-xl bg-black/65 p-1 border border-white/15">
+          <div className="flex items-center gap-1 rounded-lg bg-[#20252d] p-1 border-2 border-[#0b0e12] shadow-[inset_0_2px_0_rgba(255,255,255,0.1),inset_0_-2px_0_rgba(0,0,0,0.45),0_3px_0_#0b0e12]">
             {hotbar.map((blockId, idx) => {
               const def = BLOCKS[blockId];
               const isSelected = idx === activeSlot;

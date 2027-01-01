@@ -143,7 +143,7 @@ const GRAVITY = 26;
 const JUMP_VEL = 9.0;
 const WALK_SPEED = 6.2;
 const SPRINT_SPEED = 9.2;
-const REACH_DISTANCE = 1.9;
+const REACH_DISTANCE = 3.2;
 const CHUNK_CULL_PAD = 14;
 const MAX_VISIBLE_AVATARS = 20;
 
@@ -888,7 +888,7 @@ export class VoxelEngine {
     let nz = 0;
     let dist = 0;
 
-    const maxReach = this.ownerMode ? 3.25 : REACH_DISTANCE;
+    const maxReach = this.ownerMode ? 5.5 : REACH_DISTANCE;
     for (let i = 0; i < 64 && dist <= maxReach; i++) {
       const id = this.world.getBlock(x, y, z);
       if (id !== BLOCK_ID.AIR) {
@@ -1396,7 +1396,17 @@ export class VoxelEngine {
     if (!this.world.isInsideWorld(tx, ty, tz)) return;
 
     const def = BLOCKS[this.selectedBlock];
-    if (def?.solid && this.blockOverlapsPlayer(tx, ty, tz)) return;
+    if (def?.solid && this.blockOverlapsPlayer(tx, ty, tz)) {
+      // Jump-pillar: while in the air, allow placing a block right under the feet and step onto it
+      const underFeet = !this.grounded
+        && Math.abs(tx + 0.5 - this.pos.x) <= 0.7
+        && Math.abs(tz + 0.5 - this.pos.z) <= 0.7
+        && ty + 1 > this.pos.y
+        && ty < this.pos.y + PLAYER_HEIGHT;
+      if (!underFeet) return;
+      this.pos.y = ty + 1.001;
+      this.vel.y = 0;
+    }
 
     this.handSwing = 0.22;
     this.localAvatar.triggerSwing();

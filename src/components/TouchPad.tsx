@@ -113,7 +113,7 @@ export function TouchPad({
         {prefs.controlMode === 'joystick' ? (
           <div
             ref={baseRef}
-            className="relative h-28 w-28 rounded-full border-2 border-white/30 bg-slate-900/50 shadow-lg flex items-center justify-center touch-none"
+            className="relative h-28 w-28 rounded-full border-[3px] border-[#0b0e12] bg-[#20252d]/85 shadow-[inset_0_3px_0_rgba(255,255,255,0.12),inset_0_-4px_0_rgba(0,0,0,0.45),0_4px_0_#0b0e12] flex items-center justify-center touch-none"
             onTouchStart={(e) => {
               if (editing) return;
               const t = e.changedTouches[0];
@@ -141,9 +141,9 @@ export function TouchPad({
               }
             }}
           >
-            <div className="absolute h-16 w-16 rounded-full border border-white/15" />
+            <div className="absolute h-16 w-16 rounded-full border-2 border-dashed border-white/20" />
             <div
-              className="h-12 w-12 rounded-full bg-white/85 border-2 border-slate-900/40 shadow-md"
+              className="h-12 w-12 rounded-full bg-[#d9dde2] border-[3px] border-[#0b0e12] shadow-[inset_0_3px_0_rgba(255,255,255,0.7),inset_0_-4px_0_rgba(0,0,0,0.22)]"
               style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
             />
           </div>
@@ -162,7 +162,7 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(0, -1)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
+              className="mc-act mc-act-stone flex h-11 w-11 items-center justify-center"
             >
               <ArrowUp className="h-5 w-5" />
             </button>
@@ -180,11 +180,11 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(-1, 0)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
+              className="mc-act mc-act-stone flex h-11 w-11 items-center justify-center"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
-            <div className="h-11 w-11 rounded-xl bg-black/25 border border-white/10" />
+            <div className="h-11 w-11 rounded-lg border-2 border-[#0b0e12] bg-black/35" />
             <button
               type="button"
               aria-label="Sağ"
@@ -197,7 +197,7 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(1, 0)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
+              className="mc-act mc-act-stone flex h-11 w-11 items-center justify-center"
             >
               <ArrowRight className="h-5 w-5" />
             </button>
@@ -215,7 +215,7 @@ export function TouchPad({
               onMouseDown={() => !editing && setDir(0, 1)}
               onMouseUp={() => setDir(0, 0)}
               onMouseLeave={() => setDir(0, 0)}
-              className="mc-btn flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900/75 text-white"
+              className="mc-act mc-act-stone flex h-11 w-11 items-center justify-center"
             >
               <ArrowDown className="h-5 w-5" />
             </button>
@@ -228,7 +228,7 @@ export function TouchPad({
       <button
         type="button"
         aria-label="Blok Qır"
-        className={`pointer-events-auto fixed flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 border-red-300/80 bg-gradient-to-b from-red-500/90 to-red-700/95 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
+        className={`pointer-events-auto fixed flex h-14 w-14 flex-col items-center justify-center gap-0.5 mc-act mc-act-red active:scale-95 ${editRing}`}
         style={{
           left: `${prefs.breakPos.x}%`,
           top: `${prefs.breakPos.y}%`,
@@ -252,7 +252,7 @@ export function TouchPad({
       <button
         type="button"
         aria-label="Blok Qoy"
-        className={`pointer-events-auto fixed flex h-14 w-14 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 border-emerald-200/85 bg-gradient-to-b from-emerald-500/90 to-emerald-700/95 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
+        className={`pointer-events-auto fixed flex h-14 w-14 flex-col items-center justify-center gap-0.5 mc-act mc-act-green active:scale-95 ${editRing}`}
         style={{
           left: `${prefs.placePos.x}%`,
           top: `${prefs.placePos.y}%`,
@@ -276,7 +276,7 @@ export function TouchPad({
       <button
         type="button"
         aria-label="Tullan"
-        className={`pointer-events-auto fixed flex h-14 w-28 items-center justify-center gap-1.5 rounded-2xl border-2 border-yellow-300/80 bg-gradient-to-b from-amber-500/85 to-amber-600/95 text-white shadow-xl active:scale-95 transition-transform ${editRing}`}
+        className={`pointer-events-auto fixed flex h-14 w-28 items-center justify-center gap-1.5 mc-act mc-act-gold active:scale-95 ${editRing}`}
         style={{
           left: `${prefs.jumpPos.x}%`,
           top: `${prefs.jumpPos.y}%`,

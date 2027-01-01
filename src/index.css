@@ -56,38 +56,94 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Solid translucent HUD surfaces with zero backdrop-filter over WebGL */
+/* Hand-made pixel HUD: solid colors, hard bevels, no soft gradients */
 .mc-panel {
-  background: rgba(18, 22, 28, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  background: #1e232b;
+  border: 2px solid #0b0e12;
+  border-radius: 8px;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.10), inset 0 -2px 0 rgba(0, 0, 0, 0.45), 0 4px 0 #0b0e12;
 }
 
 .mc-slot {
-  background: rgba(24, 28, 34, 0.82);
-  border: 2px solid rgba(255, 255, 255, 0.18);
-  box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.45);
+  background: #232932;
+  border: 2px solid #0b0e12;
+  border-radius: 4px;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.10), inset 0 -2px 0 rgba(0, 0, 0, 0.5);
 }
 
 .mc-slot-active {
-  background: rgba(42, 48, 56, 0.92);
-  border: 2px solid #facc15;
-  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.55), inset 0 2px 0 rgba(0, 0, 0, 0.3);
+  background: #363d48;
+  border: 2px solid #f2c94c;
+  border-radius: 4px;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.18), inset 0 -2px 0 rgba(0, 0, 0, 0.4), 0 0 0 2px rgba(242, 201, 76, 0.35);
 }
 
 .mc-btn {
-  background: rgba(22, 26, 32, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  background: #2a303a;
+  color: #eef0f3;
+  border: 2px solid #0b0e12;
+  border-radius: 6px;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.16), inset 0 -2px 0 rgba(0, 0, 0, 0.45), 0 2px 0 #0b0e12;
+  transition: background-color 90ms ease, filter 90ms ease, transform 60ms ease;
 }
 
 .mc-btn:hover {
-  background: rgba(38, 44, 54, 0.92);
-  border-color: rgba(255, 255, 255, 0.34);
+  background: #363d49;
+  filter: brightness(1.08);
 }
 
 .mc-btn:active {
-  transform: scale(0.97);
+  transform: translateY(1px);
+  box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.45), inset 0 -2px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Top toolbar strip */
+.mc-toolbar {
+  background: #20252d;
+  border: 2px solid #0b0e12;
+  border-radius: 8px;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.12), inset 0 -2px 0 rgba(0, 0, 0, 0.45), 0 4px 0 #0b0e12;
+}
+
+/* Chunky gameplay buttons (touch controls and action prompts) */
+.mc-act {
+  border: 2px solid #0b0e12;
+  border-radius: 8px;
+  color: #ffffff;
+  font-family: "Silkscreen", "JetBrains Mono", monospace;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.65);
+  box-shadow: inset 0 3px 0 rgba(255, 255, 255, 0.22), inset 0 -4px 0 rgba(0, 0, 0, 0.34), 0 3px 0 #07090c;
+  transition: filter 90ms ease, transform 60ms ease;
+}
+
+.mc-act:hover {
+  filter: brightness(1.12);
+}
+
+.mc-act:active {
+  filter: brightness(0.92);
+}
+
+.mc-act-red {
+  background: #b83a2e;
+}
+
+.mc-act-green {
+  background: #2e8a54;
+}
+
+.mc-act-gold {
+  background: #c89426;
+  color: #1b1304;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.mc-act-stone {
+  background: #3a424d;
+}
+
+.mc-act-sky {
+  background: #2b7ea8;
 }
 
 .pixelated {
