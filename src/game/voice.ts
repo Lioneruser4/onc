@@ -19,8 +19,8 @@ const ICE_CONFIG: RTCConfiguration = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }],
 };
 
-const FULL_VOL_DIST = 5.5;
-const MAX_HEAR_DIST = 24.0;
+const FULL_VOL_DIST = 7.5;
+const MAX_HEAR_DIST = 36.0;
 
 export class ProximityVoiceManager {
   private socket: Socket | null = null;

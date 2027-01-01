@@ -1678,32 +1678,41 @@ function VoxelGame() {
     if (loadingWorld) return;
     setLoadingWorld(true);
     setLoadPct(0);
-    const started = Date.now();
     const step = () => {
       const eng = engineRef.current;
       if (!eng) {
         loadingTimerRef.current = null;
         setLoadingWorld(false);
-        setInLobby(false);
         return;
       }
       eng.preloadStep(isTouch ? 4 : 6);
       const pct = eng.getChunkLoadProgress();
       setLoadPct(Math.min(1, pct));
-      if (pct >= 1 || Date.now() - started > 20000) {
+      if (pct >= 1) {
         loadingTimerRef.current = null;
-        setLoadingWorld(false);
-        setInLobby(false);
-        window.setTimeout(() => {
-          if (!isTouch) {
-            engineRef.current?.requestPointerLock();
-          }
-        }, 80);
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            setLoadingWorld(false);
+            setInLobby(false);
+            window.setTimeout(() => {
+              if (!isTouch) {
+                engineRef.current?.requestPointerLock();
+              }
+            }, 80);
+          });
+        });
         return;
       }
       loadingTimerRef.current = window.setTimeout(step, 30);
     };
     step();
+  };
+
+  const handlePrepareMobileScreen = () => {
+    ensureFullscreen();
+    initTelegramFullscreen();
+    tryLockLandscape();
+    applyScreenRotation();
   };
 
   const handleSell = (itemId: ItemId) => {
@@ -1965,6 +1974,17 @@ function VoxelGame() {
                 </button>
               ))}
             </div>
+
+            {isTouch && (
+              <button
+                type="button"
+                onClick={handlePrepareMobileScreen}
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-sky-200/50 bg-sky-500/15 hover:bg-sky-500/25 py-2.5 text-xs font-bold text-sky-100 transition-colors cursor-pointer"
+              >
+                <Maximize2 className="h-4 w-4" />
+                {t.fullscreenLandscape}
+              </button>
+            )}
 
             <button
               type="button"
