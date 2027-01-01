@@ -20,6 +20,9 @@ import {
   type LightSourcePos,
 } from './worldData';
 import type { ChunkDeltaMap } from '../firebase/worldStore';
+import type { FlagRecord, SignRecord, ToolTier } from '../game/economy';
+import { isTouchDevice } from '../game/telegram';
+import { sfx } from '../game/sound';
 
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 
@@ -34,6 +37,9 @@ export interface EngineStats {
   pointerLocked: boolean;
   blockCount: number;
   lookingAtBed: { x: number; y: number; z: number } | null;
+  lookingAtChest: { x: number; y: number; z: number } | null;
+  lookingAtSign: { x: number; y: number; z: number } | null;
+  nearestFriend: { name: string; dist: number; x: number; y: number; z: number } | null;
 }
 
 export interface RemotePlayerPayload {
@@ -63,6 +69,10 @@ export interface EngineCallbacks {
   onPlayerMove?: (x: number, y: number, z: number, yaw: number, pitch: number, moving: boolean) => void;
   onSwing?: () => void;
   onAttackPlayer?: (targetSocketId: string, targetPlayerId: string, targetName: string) => void;
+  onOpenChest?: (wx: number, wy: number, wz: number) => void;
+  onEditSign?: (wx: number, wy: number, wz: number) => void;
+  onOreMined?: (wx: number, wy: number, wz: number, ore: 'silver' | 'gold') => void;
+  onMineDenied?: (msg: string) => void;
 }
 
 interface ChunkRenderEntry {
@@ -162,6 +172,11 @@ export class VoxelEngine {
 
   // Remote multiplayer Minecraft avatars
   private readonly remotePlayers = new Map<string, RemotePlayerEntry>();
+  private readonly signSprites = new Map<string, THREE.Sprite>();
+  private readonly flagSprites = new Map<string, THREE.Sprite>();
+  private readonly mineHits = new Map<string, number>();
+  private pickaxeTier: ToolTier = 0;
+  private swordTier: ToolTier = 0;
 
   // Pre-allocated math helpers (zero GC inside animation loop)
   private readonly frustum = new THREE.Frustum();
@@ -190,7 +205,7 @@ export class VoxelEngine {
 
   // Controls
   private selectedBlock: BlockId = BLOCK_ID.OAK_PLANKS;
-  private renderDistance = 6;
+  private renderDistance = isTouchDevice() ? 4 : 5;
   private lookSensitivity = 1.0;
   private timeOfDay: TimeOfDay = 'day';
   private pointerLocked = false;
@@ -241,7 +256,8 @@ export class VoxelEngine {
       stencil: false,
     });
     this.isSoftwareGl = detectSoftwareWebGL(this.renderer);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    const maxDpr = isTouchDevice() ? 1.25 : 1.5;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -347,7 +363,7 @@ export class VoxelEngine {
     }
 
     this.queueInitialChunks();
-    this.flushDirtyQueue(9);
+    this.flushDirtyQueue(4);
     this.applyTimeOfDay(this.timeOfDay);
     this.updateCameraTransform();
 
@@ -852,14 +868,121 @@ export class VoxelEngine {
     return best;
   }
 
+  public setToolTiers(pickaxeTier: ToolTier, swordTier: ToolTier): void {
+    this.pickaxeTier = pickaxeTier;
+    this.swordTier = swordTier;
+  }
+
+  public upsertSignSprite(sign: SignRecord): void {
+    const existing = this.signSprites.get(sign.key);
+    if (existing) {
+      this.scene.remove(existing);
+      existing.material.map?.dispose();
+      existing.material.dispose();
+      this.signSprites.delete(sign.key);
+    }
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 160;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = sign.bgColor || '#3b2410';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, c.width - 10, c.height - 10);
+    ctx.fillStyle = sign.color || '#facc15';
+    const fs = sign.size === 'sm' ? 28 : sign.size === 'lg' ? 44 : 36;
+    ctx.font = `bold ${fs}px "DM Sans", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const words = sign.text.split(' ');
+    const lines: string[] = [];
+    let line = '';
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > c.width - 48 && line) {
+        lines.push(line);
+        line = w;
+      } else {
+        line = test;
+      }
+    }
+    if (line) lines.push(line);
+    const shown = lines.slice(0, 3);
+    const lh = fs + 8;
+    const startY = c.height / 2 - ((shown.length - 1) * lh) / 2;
+    shown.forEach((l, i) => ctx.fillText(l, c.width / 2, startY + i * lh));
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
+    const sp = new THREE.Sprite(mat);
+    const scale = sign.size === 'sm' ? 1.5 : sign.size === 'lg' ? 2.8 : 2.1;
+    sp.scale.set(scale, scale * (160 / 512), 1);
+    sp.position.set(sign.wx + 0.5, sign.wy + 1.15, sign.wz + 0.5);
+    this.scene.add(sp);
+    this.signSprites.set(sign.key, sp);
+  }
+
+  public removeSignSprite(key: string): void {
+    const sp = this.signSprites.get(key);
+    if (!sp) return;
+    this.scene.remove(sp);
+    sp.material.map?.dispose();
+    sp.material.dispose();
+    this.signSprites.delete(key);
+  }
+
+  public upsertFlagSprite(flag: FlagRecord): void {
+    const existing = this.flagSprites.get(flag.key);
+    if (existing) {
+      this.scene.remove(existing);
+      existing.material.map?.dispose();
+      existing.material.dispose();
+      this.flagSprites.delete(flag.key);
+    }
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 96;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = flag.color || '#dc2626';
+    ctx.fillRect(0, 0, 256, 96);
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, 248, 88);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 34px "DM Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(flag.clanName ? `[${flag.clanName.toUpperCase()}]` : 'KLAN', 128, 48);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
+    const sp = new THREE.Sprite(mat);
+    sp.scale.set(1.75, 0.66, 1);
+    sp.position.set(flag.wx + 0.9, flag.wy + 2.25, flag.wz + 0.5);
+    this.scene.add(sp);
+    this.flagSprites.set(flag.key, sp);
+  }
+
+  public removeFlagSprite(key: string): void {
+    const sp = this.flagSprites.get(key);
+    if (!sp) return;
+    this.scene.remove(sp);
+    sp.material.map?.dispose();
+    sp.material.dispose();
+    this.flagSprites.delete(key);
+  }
+
   public breakTarget(): void {
     this.handSwing = 0.22;
     this.localAvatar.triggerSwing();
     this.callbacks.onSwing?.();
 
-    // Priority: hit player with axe (10 damage per hit = 10 hits to kill!)
     const targetPlayer = this.findAttackablePlayer();
     if (targetPlayer) {
+      sfx.playHit();
       this.callbacks.onAttackPlayer?.(targetPlayer.socketId, targetPlayer.playerId, targetPlayer.name);
       return;
     }
@@ -867,11 +990,60 @@ export class VoxelEngine {
     const hit = this.currentTarget ?? this.raycastVoxel();
     if (!hit) return;
     const def = BLOCKS[hit.blockId];
-    if (def?.unbreakable) return;
+    if (def?.unbreakable) {
+      sfx.playPickaxeClink(false);
+      return;
+    }
+
+    // Locked door requires expensive Gold or Diamond Sword!
+    if (def?.requiresSwordTier && this.swordTier < def.requiresSwordTier) {
+      sfx.playLocked();
+      this.callbacks.onMineDenied?.('Kilitli qapını yalnız Qızıl / Almaz Qılınc qırır!');
+      return;
+    }
+
+    // Stone & Ores require Iron+ / Gold+ Pickaxe (cannot break with starter wood pickaxe!)
+    if (def?.minPickaxeTier && this.pickaxeTier < def.minPickaxeTier) {
+      sfx.playPickaxeClink(false);
+      this.callbacks.onMineDenied?.(
+        def.minPickaxeTier >= 2
+          ? 'Qızıl mədəni üçün Qızıl və ya Almaz Kazma al!'
+          : 'Daş qırmaq üçün Marketdən Dəmir Kazma al!',
+      );
+      return;
+    }
+
+    // Multi-hit hardness (Minecraft-like mining feel!)
+    const hitKey = `${hit.x},${hit.y},${hit.z}`;
+    const baseHard = def?.hardness ?? 1;
+    const speedBonus = def?.minPickaxeTier ? this.pickaxeTier : def?.requiresSwordTier ? Math.max(0, this.swordTier - 1) : 0;
+    const needed = Math.max(1, baseHard - speedBonus);
+    if (needed > 1) {
+      const prevHits = (this.mineHits.get(hitKey) ?? 0) + 1;
+      if (prevHits < needed) {
+        this.mineHits.set(hitKey, prevHits);
+        sfx.playPickaxeClink(true);
+        this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
+        return;
+      }
+      this.mineHits.delete(hitKey);
+    }
 
     const prevId = hit.blockId;
     const dirty = this.world.setBlock(hit.x, hit.y, hit.z, BLOCK_ID.AIR);
     if (dirty.length > 0) {
+      if (prevId === BLOCK_ID.FRUIT) sfx.playEat();
+      else if (prevId === BLOCK_ID.GLASS) sfx.playBreak('glass');
+      else if (prevId === BLOCK_ID.STONE || prevId === BLOCK_ID.COBBLESTONE || prevId === BLOCK_ID.ORE_SILVER || prevId === BLOCK_ID.ORE_GOLD) sfx.playBreak('stone');
+      else if (prevId === BLOCK_ID.GRASS || prevId === BLOCK_ID.DIRT || prevId === BLOCK_ID.LEAVES) sfx.playBreak('dirt');
+      else sfx.playBreak('wood');
+
+      if (prevId === BLOCK_ID.ORE_SILVER) this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'silver');
+      else if (prevId === BLOCK_ID.ORE_GOLD) this.callbacks.onOreMined?.(hit.x, hit.y, hit.z, 'gold');
+
+      if (prevId === BLOCK_ID.SIGN) this.removeSignSprite(hitKey);
+      if (prevId === BLOCK_ID.CLAN_FLAG) this.removeFlagSprite(hitKey);
+
       this.spawnBurst(hit.x, hit.y, hit.z, def?.color ?? 0xffffff);
       for (const k of dirty) this.enqueueDirtyImmediate(k);
       this.flushDirtyQueue(dirty.length);
@@ -893,6 +1065,18 @@ export class VoxelEngine {
   public placeTarget(): void {
     const hit = this.currentTarget ?? this.raycastVoxel();
     if (!hit) return;
+
+    // Interacting with existing Chest or Sign opens its UI!
+    if (hit.blockId === BLOCK_ID.CHEST) {
+      sfx.playChest();
+      this.callbacks.onOpenChest?.(hit.x, hit.y, hit.z);
+      return;
+    }
+    if (hit.blockId === BLOCK_ID.SIGN) {
+      this.callbacks.onEditSign?.(hit.x, hit.y, hit.z);
+      return;
+    }
+
     const tx = hit.x + hit.nx;
     const ty = hit.y + hit.ny;
     const tz = hit.z + hit.nz;
@@ -908,6 +1092,7 @@ export class VoxelEngine {
     const prevId = this.world.getBlock(tx, ty, tz);
     const dirty = this.world.setBlock(tx, ty, tz, this.selectedBlock);
     if (dirty.length > 0) {
+      sfx.playPlace();
       this.spawnBurst(tx, ty, tz, def?.color ?? 0xffffff);
       for (const k of dirty) this.enqueueDirtyImmediate(k);
       this.flushDirtyQueue(dirty.length);
@@ -1359,7 +1544,8 @@ export class VoxelEngine {
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
     if (this.dirtyQueue.length > 0) {
-      this.flushDirtyQueue(this.isSoftwareGl ? 2 : 3);
+      // Stagger max 2 chunk rebuilds/frame so mobile FPS stays silky smooth!
+      this.flushDirtyQueue(this.isSoftwareGl ? 1 : 2);
     }
 
     // Gentle cloud drift
@@ -1437,6 +1623,29 @@ export class VoxelEngine {
       const bed = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.BED
         ? { x: this.currentTarget.x, y: this.currentTarget.y, z: this.currentTarget.z }
         : null;
+      const chest = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.CHEST
+        ? { x: this.currentTarget.x, y: this.currentTarget.y, z: this.currentTarget.z }
+        : null;
+      const sign = this.currentTarget && this.currentTarget.blockId === BLOCK_ID.SIGN
+        ? { x: this.currentTarget.x, y: this.currentTarget.y, z: this.currentTarget.z }
+        : null;
+
+      let nearestFriend: EngineStats['nearestFriend'] = null;
+      let bestDist = Infinity;
+      this.remotePlayers.forEach((rp) => {
+        const d = Math.hypot(rp.targetPos.x - this.pos.x, rp.targetPos.z - this.pos.z);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestFriend = {
+            name: rp.name,
+            dist: Math.round(d),
+            x: rp.targetPos.x,
+            y: rp.targetPos.y,
+            z: rp.targetPos.z,
+          };
+        }
+      });
+
       this.callbacks.onStats({
         fps: this.currentFps,
         visibleChunks: this.visibleChunkCount,
@@ -1448,6 +1657,9 @@ export class VoxelEngine {
         pointerLocked: this.pointerLocked,
         blockCount: this.world.getTotalDeltaStats().blockCount,
         lookingAtBed: bed,
+        lookingAtChest: chest,
+        lookingAtSign: sign,
+        nearestFriend,
       });
     }
 
@@ -1479,6 +1691,16 @@ export class VoxelEngine {
     this.chunkEntries.clear();
     this.remotePlayers.forEach((rp) => rp.avatar.dispose());
     this.remotePlayers.clear();
+    this.signSprites.forEach((sp) => {
+      sp.material.map?.dispose();
+      sp.material.dispose();
+    });
+    this.signSprites.clear();
+    this.flagSprites.forEach((sp) => {
+      sp.material.map?.dispose();
+      sp.material.dispose();
+    });
+    this.flagSprites.clear();
     this.localAvatar.dispose();
     for (const child of this.handBlock.children) {
       if (child instanceof THREE.Mesh) {

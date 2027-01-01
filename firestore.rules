@@ -125,6 +125,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Permanent interactive world objects (chests, custom signs, clan flags — never deleted!)
+    match /world_objects/{objKey} {
+      allow get, list: if true;
+      allow create, update: if objKey is string && objKey.matches('^[a-zA-Z0-9_,-]{1,64}$')
+        && incoming().keys().hasAll(['kind', 'payloadJson', 'updatedAt'])
+        && incoming().keys().hasOnly(['kind', 'payloadJson', 'updatedAt'])
+        && incoming().kind in ['chest', 'sign', 'flag']
+        && incoming().payloadJson is string && incoming().payloadJson.size() <= 8000
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // Default deny catch-all
     match /{document=**} {
       allow read, write: if false;

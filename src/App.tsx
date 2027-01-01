@@ -3,6 +3,8 @@ import { io, type Socket } from 'socket.io-client';
 import {
   AlertTriangle,
   BedDouble,
+  Coins,
+  Compass,
   Globe,
   Grid2x2,
   Heart,
@@ -12,12 +14,15 @@ import {
   Mic,
   MicOff,
   Move,
+  Package,
   Palette,
   Play,
   RotateCcw,
   RotateCw,
   Settings,
   Shield,
+  ShoppingBag,
+  Type,
   User as UserIcon,
   Users,
   X,
@@ -27,6 +32,7 @@ import {
   createPermanentClan,
   loadAllClans,
   loadAllPlayerBeds,
+  loadAllWorldObjects,
   loadLocalDeltas,
   loadLocalProfile,
   loadPlayerProfile,
@@ -37,6 +43,7 @@ import {
   saveLocalDeltas,
   savePlayerProfile,
   saveSharedDirtyChunks,
+  saveWorldObject,
   updateClanMemberCount,
   type ClanRecord,
   type PlayerProfile,
@@ -45,10 +52,35 @@ import {
 import {
   getPlayerIdentity,
   initTelegramFullscreen,
+  isTouchDevice,
   requestBrowserFullscreen,
   saveLocalPlayerName,
+  syncTelegramSafeArea,
   tryLockLandscape,
 } from './game/telegram';
+import {
+  createEmptyChest,
+  depositIntoChest,
+  ITEMS,
+  loadEconomy,
+  loadLocalChests,
+  loadLocalFlags,
+  loadLocalSigns,
+  pickaxeName,
+  saveEconomy,
+  saveLocalChests,
+  saveLocalFlags,
+  saveLocalSigns,
+  swordDamageForTier,
+  swordName,
+  type ChestSlots,
+  type FlagRecord,
+  type ItemId,
+  type PlayerEconomy,
+  type ShopProduct,
+  type SignRecord,
+} from './game/economy';
+import { sfx } from './game/sound';
 import { DEFAULT_HUD_PREFS, loadHudPrefs, saveHudPrefs, type HudPreferences } from './game/hudPrefs';
 import { detectInitialLang, getT, LANG_LABELS, saveLang, type LangCode } from './game/i18n';
 import { ProximityVoiceManager, type RemoteSpeakerInfo } from './game/voice';
@@ -60,6 +92,9 @@ import { TouchPad } from './components/TouchPad';
 import { ClanModal } from './components/ClanModal';
 import { ChatDrawer, type ChatMsgItem } from './components/ChatDrawer';
 import { OutfitModal } from './components/OutfitModal';
+import { ChestModal } from './components/ChestModal';
+import { MarketModal } from './components/MarketModal';
+import { SignModal } from './components/SignModal';
 import {
   getDefaultAvatarColors,
   parseAvatarColors,
@@ -84,6 +119,9 @@ const INITIAL_STATS: EngineStats = {
   pointerLocked: false,
   blockCount: 0,
   lookingAtBed: null,
+  lookingAtChest: null,
+  lookingAtSign: null,
+  nearestFriend: null,
 };
 
 function VoxelGame() {
@@ -144,11 +182,33 @@ function VoxelGame() {
     engineRef.current?.setLocalAvatarColors(avatarColors);
   }, [playerName, clanId, clanName, avatarColors]);
 
+  const isTouch = useMemo(() => isTouchDevice(), []);
   const [hotbar, setHotbar] = useState<BlockId[]>(DEFAULT_HOTBAR);
   const [activeSlot, setActiveSlot] = useState(0);
   const [stats, setStats] = useState<EngineStats>(INITIAL_STATS);
-  const [renderDistance, setRenderDistance] = useState(6);
+  const [renderDistance, setRenderDistance] = useState(() => (isTouchDevice() ? 4 : 5));
   const [onlineCount, setOnlineCount] = useState(1);
+
+  const [economy, setEconomy] = useState<PlayerEconomy>(() => loadEconomy());
+  const economyRef = useRef(economy);
+  useEffect(() => {
+    economyRef.current = economy;
+    engineRef.current?.setToolTiers(economy.pickaxeTier, economy.swordTier);
+  }, [economy]);
+
+  const [chests, setChests] = useState<Record<string, ChestSlots>>(() => loadLocalChests());
+  const chestsRef = useRef(chests);
+  useEffect(() => {
+    chestsRef.current = chests;
+  }, [chests]);
+
+  const [signs, setSigns] = useState<Record<string, SignRecord>>(() => loadLocalSigns());
+  const signsRef = useRef(signs);
+  useEffect(() => {
+    signsRef.current = signs;
+  }, [signs]);
+
+  const [flags, setFlags] = useState<Record<string, FlagRecord>>(() => loadLocalFlags());
 
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogTab, setCatalogTab] = useState<CatalogTab>('all');
@@ -156,6 +216,9 @@ function VoxelGame() {
   const [clanOpen, setClanOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [outfitOpen, setOutfitOpen] = useState(false);
+  const [marketOpen, setMarketOpen] = useState(false);
+  const [activeChestKey, setActiveChestKey] = useState<string | null>(null);
+  const [activeSignCoords, setActiveSignCoords] = useState<{ wx: number; wy: number; wz: number } | null>(null);
   const [editingHud, setEditingHud] = useState(false);
 
   const [clans, setClans] = useState<ClanRecord[]>([]);
@@ -190,9 +253,16 @@ function VoxelGame() {
     return () => window.clearTimeout(timer);
   }, [toast, toastTick]);
 
-  // Telegram auto-fullscreen + landscape orientation immediately on mount
+  // Telegram auto-fullscreen + landscape orientation + safe-area insets
   useEffect(() => {
     initTelegramFullscreen();
+    const onResize = () => syncTelegramSafeArea();
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
   // Keep Render server awake forever: ping every 50 seconds
@@ -324,6 +394,29 @@ function VoxelGame() {
 
           scheduleFastSave(dirtyKeys);
           socketRef.current?.emit('block:set', { wx, wy, wz, blockId: nextId });
+          if (nextId === BLOCK_ID.SIGN) {
+            setActiveSignCoords({ wx, wy, wz });
+          } else if (nextId === BLOCK_ID.CLAN_FLAG) {
+            const key = `${wx},${wy},${wz}`;
+            const rec: FlagRecord = {
+              key,
+              wx,
+              wy,
+              wz,
+              clanName: profileRef.current.clanName || 'KLAN',
+              color: '#dc2626',
+              ownerId: identity.playerId,
+            };
+            setFlags((prev) => {
+              const next = { ...prev, [key]: rec };
+              saveLocalFlags(next);
+              return next;
+            });
+            engineRef.current?.upsertFlagSprite(rec);
+            socketRef.current?.emit('flag:set', rec);
+            void saveWorldObject('flag', key, rec);
+            showToast(`🚩 [${rec.clanName.toUpperCase()}] bayrağı qoyuldu`);
+          }
           if (nextId === BLOCK_ID.AIR && prevId !== BLOCK_ID.AIR) {
             checkRaidAttribution(wx, wy, wz, prevId);
           }
@@ -358,12 +451,39 @@ function VoxelGame() {
           socketRef.current?.emit('player:swing');
         },
         onAttackPlayer: (targetSocketId) => {
-          socketRef.current?.emit('player:attack', { targetSocketId });
+          const damage = swordDamageForTier(economyRef.current.swordTier);
+          socketRef.current?.emit('player:attack', { targetSocketId, damage });
+        },
+        onOpenChest: (wx, wy, wz) => {
+          setActiveChestKey(`${wx},${wy},${wz}`);
+        },
+        onEditSign: (wx, wy, wz) => {
+          setActiveSignCoords({ wx, wy, wz });
+        },
+        onOreMined: (wx, wy, wz, ore) => {
+          setEconomy((prev) => {
+            const next: PlayerEconomy = {
+              ...prev,
+              bag: { ...prev.bag, [ore]: (prev.bag[ore] ?? 0) + 1 },
+            };
+            saveEconomy(next);
+            return next;
+          });
+          sfx.playCoin();
+          socketRef.current?.emit('ore:mined', { wx, wy, wz, ore });
+          showToast(`+1 ${ITEMS[ore].name} tapdın!`);
+        },
+        onMineDenied: (msg) => {
+          showToast(msg);
         },
       },
       { playerId: identity.playerId, name: identity.name, clanName: '' },
     );
     engine.setLookSensitivity(hudPrefs.sensitivity);
+    engine.setToolTiers(economyRef.current.pickaxeTier, economyRef.current.swordTier);
+    // Render cached local signs & flags right away
+    for (const s of Object.values(signsRef.current)) engine.upsertSignSprite(s);
+    for (const f of Object.values(flags)) engine.upsertFlagSprite(f);
     engineRef.current = engine;
 
     // 1. Instant local backup load
@@ -406,6 +526,7 @@ function VoxelGame() {
         bedY: localProf?.bedY ?? 23,
         bedZ: localProf?.bedZ ?? 0,
       });
+      socket.emit('player:armor', { tier: economyRef.current.armorTier });
     });
 
     socket.on(
@@ -414,12 +535,36 @@ function VoxelGame() {
         players: RemotePlayerPayload[];
         chat: ChatMsgItem[];
         blocks: Array<{ wx: number; wy: number; wz: number; blockId: number }>;
+        signs?: SignRecord[];
+        flags?: FlagRecord[];
         onlineCount?: number;
         spawnXZ?: { x: number; z: number } | null;
       }) => {
         setChatMessages(data.chat || []);
         for (const b of data.blocks || []) {
           engine.setRemoteBlock(b.wx, b.wy, b.wz, b.blockId);
+        }
+        if (data.signs && data.signs.length > 0) {
+          setSigns((prev) => {
+            const next = { ...prev };
+            for (const s of data.signs || []) {
+              next[s.key] = s;
+              engine.upsertSignSprite(s);
+            }
+            saveLocalSigns(next);
+            return next;
+          });
+        }
+        if (data.flags && data.flags.length > 0) {
+          setFlags((prev) => {
+            const next = { ...prev };
+            for (const f of data.flags || []) {
+              next[f.key] = f;
+              engine.upsertFlagSprite(f);
+            }
+            saveLocalFlags(next);
+            return next;
+          });
         }
         remotePosRef.current.clear();
         for (const p of data.players || []) {
@@ -428,7 +573,7 @@ function VoxelGame() {
         }
         setOnlineCount(data.onlineCount ?? 1 + (data.players?.length || 0));
         if (!localProf?.hasBed && !homeBedRef.current.hasBed && data.spawnXZ) {
-          engine.spawnSafelyNear(data.spawnXZ.x, 30, data.spawnXZ.z);
+          engine.spawnSafelyNear(data.spawnXZ.x, 45, data.spawnXZ.z);
         }
       },
     );
@@ -483,6 +628,31 @@ function VoxelGame() {
 
     socket.on('block:changed', (b: { wx: number; wy: number; wz: number; blockId: number }) => {
       engine.setRemoteBlock(b.wx, b.wy, b.wz, b.blockId);
+      if (b.blockId === BLOCK_ID.AIR) {
+        const key = `${b.wx},${b.wy},${b.wz}`;
+        engine.removeSignSprite(key);
+        engine.removeFlagSprite(key);
+      }
+    });
+
+    socket.on('sign:updated', (s: SignRecord) => {
+      if (!s?.key) return;
+      setSigns((prev) => {
+        const next = { ...prev, [s.key]: s };
+        saveLocalSigns(next);
+        return next;
+      });
+      engine.upsertSignSprite(s);
+    });
+
+    socket.on('flag:updated', (f: FlagRecord) => {
+      if (!f?.key) return;
+      setFlags((prev) => {
+        const next = { ...prev, [f.key]: f };
+        saveLocalFlags(next);
+        return next;
+      });
+      engine.upsertFlagSprite(f);
     });
 
     socket.on('chat:msg', (msg: ChatMsgItem) => {
@@ -554,12 +724,13 @@ function VoxelGame() {
       const online = await testConnection();
       if (!online) return;
       try {
-        const [sharedChunks, myProf, clanList, allBeds, unseen] = await Promise.all([
+        const [sharedChunks, myProf, clanList, allBeds, unseen, worldObjs] = await Promise.all([
           loadSharedChunks(),
           loadPlayerProfile(identity.playerId),
           loadAllClans(),
           loadAllPlayerBeds(),
           loadUnseenRaids(identity.playerId),
+          loadAllWorldObjects(),
         ]);
 
         setClans(clanList);
@@ -568,6 +739,45 @@ function VoxelGame() {
         if (Object.keys(sharedChunks).length > 0) {
           engine.loadDeltas(sharedChunks);
           saveLocalDeltas(sharedChunks);
+        }
+
+        if (Object.keys(worldObjs.chests).length > 0) {
+          setChests((prev) => {
+            const next: Record<string, ChestSlots> = { ...prev };
+            for (const [k, v] of Object.entries(worldObjs.chests)) {
+              if (Array.isArray(v)) next[k] = v as ChestSlots;
+            }
+            saveLocalChests(next);
+            return next;
+          });
+        }
+        if (Object.keys(worldObjs.signs).length > 0) {
+          setSigns((prev) => {
+            const next: Record<string, SignRecord> = { ...prev };
+            for (const [k, v] of Object.entries(worldObjs.signs)) {
+              const rec = v as SignRecord;
+              if (rec && rec.text) {
+                next[k] = rec;
+                engine.upsertSignSprite(rec);
+              }
+            }
+            saveLocalSigns(next);
+            return next;
+          });
+        }
+        if (Object.keys(worldObjs.flags).length > 0) {
+          setFlags((prev) => {
+            const next: Record<string, FlagRecord> = { ...prev };
+            for (const [k, v] of Object.entries(worldObjs.flags)) {
+              const rec = v as FlagRecord;
+              if (rec && rec.clanName) {
+                next[k] = rec;
+                engine.upsertFlagSprite(rec);
+              }
+            }
+            saveLocalFlags(next);
+            return next;
+          });
         }
 
         if (myProf) {
@@ -635,8 +845,19 @@ function VoxelGame() {
   }, [activeBlockId]);
 
   useEffect(() => {
-    engineRef.current?.setControlsSuspended(inLobby || catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen || editingHud);
-  }, [inLobby, catalogOpen, settingsOpen, clanOpen, chatOpen, outfitOpen, editingHud]);
+    engineRef.current?.setControlsSuspended(
+      inLobby ||
+        catalogOpen ||
+        settingsOpen ||
+        clanOpen ||
+        chatOpen ||
+        outfitOpen ||
+        marketOpen ||
+        Boolean(activeChestKey) ||
+        Boolean(activeSignCoords) ||
+        editingHud,
+    );
+  }, [inLobby, catalogOpen, settingsOpen, clanOpen, chatOpen, outfitOpen, marketOpen, activeChestKey, activeSignCoords, editingHud]);
 
   // 3-Second Bed Save Logic
   const startBedSave = useCallback(() => {
@@ -694,6 +915,9 @@ function VoxelGame() {
         setClanOpen(false);
         setChatOpen(false);
         setOutfitOpen(false);
+        setMarketOpen(false);
+        setActiveChestKey(null);
+        setActiveSignCoords(null);
         setEditingHud(false);
         return;
       }
@@ -706,6 +930,9 @@ function VoxelGame() {
         setClanOpen(false);
         setChatOpen(false);
         setOutfitOpen(false);
+        setMarketOpen(false);
+        setActiveChestKey(null);
+        setActiveSignCoords(null);
         setCatalogOpen((v) => !v);
         return;
       }
@@ -715,6 +942,9 @@ function VoxelGame() {
         setSettingsOpen(false);
         setClanOpen(false);
         setOutfitOpen(false);
+        setMarketOpen(false);
+        setActiveChestKey(null);
+        setActiveSignCoords(null);
         setChatOpen((v) => !v);
         return;
       }
@@ -722,7 +952,19 @@ function VoxelGame() {
         startBedSave();
         return;
       }
-      if (catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen || editingHud) return;
+      if (
+        catalogOpen ||
+        settingsOpen ||
+        clanOpen ||
+        chatOpen ||
+        outfitOpen ||
+        marketOpen ||
+        Boolean(activeChestKey) ||
+        Boolean(activeSignCoords) ||
+        editingHud
+      ) {
+        return;
+      }
       if (e.code.startsWith('Digit')) {
         const num = Number(e.code.slice(5));
         if (num >= 1 && num <= 9) {
@@ -735,7 +977,19 @@ function VoxelGame() {
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen || editingHud) return;
+      if (
+        catalogOpen ||
+        settingsOpen ||
+        clanOpen ||
+        chatOpen ||
+        outfitOpen ||
+        marketOpen ||
+        Boolean(activeChestKey) ||
+        Boolean(activeSignCoords) ||
+        editingHud
+      ) {
+        return;
+      }
       const dir = e.deltaY > 0 ? 1 : -1;
       setActiveSlot((prev) => {
         const next = (prev + dir + 9) % 9;
@@ -751,7 +1005,22 @@ function VoxelGame() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [inLobby, catalogOpen, settingsOpen, clanOpen, chatOpen, outfitOpen, editingHud, hotbar, showToast, stats.lookingAtBed, startBedSave]);
+  }, [
+    inLobby,
+    catalogOpen,
+    settingsOpen,
+    clanOpen,
+    chatOpen,
+    outfitOpen,
+    marketOpen,
+    activeChestKey,
+    activeSignCoords,
+    editingHud,
+    hotbar,
+    showToast,
+    stats.lookingAtBed,
+    startBedSave,
+  ]);
 
   const handleToggleMic = async () => {
     const voice = voiceRef.current;
@@ -768,10 +1037,28 @@ function VoxelGame() {
     }
   };
 
+  const grantClanFlag = useCallback(() => {
+    setEconomy((prev) => {
+      const next: PlayerEconomy = {
+        ...prev,
+        bag: { ...prev.bag, clan_flag: (prev.bag.clan_flag ?? 0) + 1 },
+      };
+      saveEconomy(next);
+      return next;
+    });
+    setHotbar((prev) => {
+      if (prev.includes(BLOCK_ID.CLAN_FLAG)) return prev;
+      const copy = [...prev];
+      copy[8] = BLOCK_ID.CLAN_FLAG;
+      return copy;
+    });
+  }, []);
+
   const handleCreateClan = async (rawName: string) => {
     const created = await createPermanentClan(rawName, identity.playerId, playerName);
     setClanId(created.clanId);
     setClanName(created.name);
+    grantClanFlag();
     await savePlayerProfile({
       playerId: identity.playerId,
       name: playerName,
@@ -785,7 +1072,7 @@ function VoxelGame() {
     });
     socketRef.current?.emit('player:meta', { clanName: created.name });
     setClans(await loadAllClans());
-    showToast(`Klan yaradıldı: [${created.name.toUpperCase()}]`);
+    showToast(`🚩 Klan yaradıldı: [${created.name.toUpperCase()}] • Bayraq verildi!`);
   };
 
   const handleJoinClan = async (clan: ClanRecord) => {
@@ -795,6 +1082,7 @@ function VoxelGame() {
     await updateClanMemberCount(clan.clanId, 1).catch(() => {});
     setClanId(clan.clanId);
     setClanName(clan.name);
+    grantClanFlag();
     await savePlayerProfile({
       playerId: identity.playerId,
       name: playerName,
@@ -808,7 +1096,7 @@ function VoxelGame() {
     });
     socketRef.current?.emit('player:meta', { clanName: clan.name });
     setClans(await loadAllClans());
-    showToast(`[${clan.name.toUpperCase()}] klanına qoşuldun`);
+    showToast(`🚩 [${clan.name.toUpperCase()}] klanına qoşuldun • Bayraq verildi!`);
   };
 
   const handleLeaveClan = async () => {
@@ -882,14 +1170,142 @@ function VoxelGame() {
   };
 
   const handleEnterWorld = () => {
+    sfx.unlock();
     initTelegramFullscreen();
     tryLockLandscape();
     setInLobby(false);
     window.setTimeout(() => {
-      if (!window.matchMedia('(pointer: coarse)').matches) {
+      if (!isTouch) {
         engineRef.current?.requestPointerLock();
       }
     }, 60);
+  };
+
+  const handleSell = (itemId: ItemId) => {
+    const qty = economyRef.current.bag[itemId] ?? 0;
+    const price = ITEMS[itemId]?.sellPrice ?? 0;
+    if (qty <= 0 || price <= 0) return;
+    const earned = qty * price;
+    setEconomy((prev) => {
+      const next: PlayerEconomy = {
+        ...prev,
+        coins: prev.coins + earned,
+        bag: { ...prev.bag, [itemId]: 0 },
+      };
+      saveEconomy(next);
+      return next;
+    });
+    sfx.playCoin();
+    showToast(`+$${earned} qazandın!`);
+  };
+
+  const handleBuy = (product: ShopProduct) => {
+    if (economyRef.current.coins < product.price) return;
+    setEconomy((prev) => {
+      const next: PlayerEconomy = {
+        ...prev,
+        coins: prev.coins - product.price,
+        bag: { ...prev.bag },
+      };
+      if (product.kind === 'pickaxe' && product.tier) {
+        next.pickaxeTier = Math.max(next.pickaxeTier, product.tier) as PlayerEconomy['pickaxeTier'];
+      } else if (product.kind === 'sword' && product.tier) {
+        next.swordTier = Math.max(next.swordTier, product.tier) as PlayerEconomy['swordTier'];
+      } else if (product.kind === 'armor' && product.tier) {
+        next.armorTier = Math.max(next.armorTier, product.tier) as PlayerEconomy['armorTier'];
+        socketRef.current?.emit('player:armor', { tier: next.armorTier });
+      } else if (product.kind === 'item' && product.itemId) {
+        next.bag[product.itemId] = (next.bag[product.itemId] ?? 0) + (product.qty ?? 1);
+      }
+      saveEconomy(next);
+      return next;
+    });
+    sfx.playCoin();
+    showToast(`${product.name} alındı!`);
+  };
+
+  const handleDepositChest = (itemId: ItemId, qty: number) => {
+    if (!activeChestKey || qty <= 0) return;
+    const currentSlots = chestsRef.current[activeChestKey] ?? createEmptyChest();
+    const { next: nextSlots, deposited } = depositIntoChest(currentSlots, itemId, qty);
+    if (deposited <= 0) {
+      showToast('Sandıq doludur!');
+      return;
+    }
+    setChests((prev) => {
+      const updated = { ...prev, [activeChestKey]: nextSlots };
+      saveLocalChests(updated);
+      return updated;
+    });
+    setEconomy((prev) => {
+      const next: PlayerEconomy = {
+        ...prev,
+        bag: { ...prev.bag, [itemId]: Math.max(0, (prev.bag[itemId] ?? 0) - deposited) },
+      };
+      saveEconomy(next);
+      return next;
+    });
+    sfx.playChest();
+    void saveWorldObject('chest', activeChestKey, nextSlots);
+  };
+
+  const handleWithdrawChest = (slotIdx: number) => {
+    if (!activeChestKey) return;
+    const currentSlots = chestsRef.current[activeChestKey] ?? createEmptyChest();
+    const stack = currentSlots[slotIdx];
+    if (!stack) return;
+    const nextSlots = currentSlots.map((s, i) => (i === slotIdx ? null : s));
+    setChests((prev) => {
+      const updated = { ...prev, [activeChestKey]: nextSlots };
+      saveLocalChests(updated);
+      return updated;
+    });
+    setEconomy((prev) => {
+      const next: PlayerEconomy = {
+        ...prev,
+        bag: { ...prev.bag, [stack.itemId]: (prev.bag[stack.itemId] ?? 0) + stack.qty },
+      };
+      saveEconomy(next);
+      return next;
+    });
+    sfx.playChest();
+    void saveWorldObject('chest', activeChestKey, nextSlots);
+  };
+
+  const handleSaveSign = (data: { text: string; size: 'sm' | 'md' | 'lg'; color: string; bgColor: string }) => {
+    if (!activeSignCoords) return;
+    const { wx, wy, wz } = activeSignCoords;
+    const key = `${wx},${wy},${wz}`;
+    const rec: SignRecord = {
+      key,
+      wx,
+      wy,
+      wz,
+      text: data.text,
+      size: data.size,
+      color: data.color,
+      bgColor: data.bgColor,
+      ownerId: identity.playerId,
+    };
+    setSigns((prev) => {
+      const next = { ...prev, [key]: rec };
+      saveLocalSigns(next);
+      return next;
+    });
+    engineRef.current?.upsertSignSprite(rec);
+    socketRef.current?.emit('sign:set', rec);
+    void saveWorldObject('sign', key, rec);
+    setActiveSignCoords(null);
+    sfx.playPlace();
+    showToast('Tabela saxlanıldı!');
+  };
+
+  const handleTeleportToFriend = () => {
+    const f = stats.nearestFriend;
+    if (!f) return;
+    engineRef.current?.spawnSafelyNear(f.x + 2, f.y + 1, f.z + 2);
+    setSettingsOpen(false);
+    showToast(`${f.name} yanına getdin!`);
   };
 
   const handlePickFromCatalog = (blockId: BlockId) => {
@@ -908,7 +1324,27 @@ function VoxelGame() {
     return PLACEABLE_BLOCKS.filter((b) => b.category === catalogTab);
   }, [catalogTab]);
 
-  const anyModal = catalogOpen || settingsOpen || clanOpen || chatOpen || outfitOpen;
+  const anyModal =
+    catalogOpen ||
+    settingsOpen ||
+    clanOpen ||
+    chatOpen ||
+    outfitOpen ||
+    marketOpen ||
+    Boolean(activeChestKey) ||
+    Boolean(activeSignCoords);
+
+  const openModalExclusive = (target: 'catalog' | 'market' | 'clan' | 'chat' | 'outfit' | 'settings') => {
+    setCatalogOpen(target === 'catalog' ? (v) => !v : false);
+    setMarketOpen(target === 'market' ? (v) => !v : false);
+    setClanOpen(target === 'clan' ? (v) => !v : false);
+    setChatOpen(target === 'chat' ? (v) => !v : false);
+    setOutfitOpen(target === 'outfit' ? (v) => !v : false);
+    setSettingsOpen(target === 'settings' ? (v) => !v : false);
+    setActiveChestKey(null);
+    setActiveSignCoords(null);
+    if (target === 'clan') void loadAllClans().then(setClans).catch(() => {});
+  };
 
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-[#1a222d]">
@@ -989,78 +1425,93 @@ function VoxelGame() {
         </div>
       )}
 
-      {/* Top-Left Compact Status Strip (NO Firebase / telemetry label) */}
+      {/* Top-Left Compact Status Strip (positioned safely below Telegram UI capsule) */}
       {!inLobby && (
-        <div className="pointer-events-none fixed left-3 top-3 z-20 flex flex-col gap-1.5">
-          <div className="mc-panel flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[11px] font-mono-hud text-white/95">
-            <span className={stats.fps >= 50 ? 'text-emerald-300 font-semibold' : stats.fps >= 30 ? 'text-yellow-300 font-semibold' : 'text-red-300 font-semibold'}>
-              {stats.fps} FPS
+        <div
+          className="pointer-events-none fixed z-20 flex flex-col gap-1"
+          style={{ top: 'var(--tg-top-inset, 12px)', left: 'var(--tg-left-inset, 12px)' }}
+        >
+          <div className="flex items-center gap-2 rounded-lg border border-white/15 bg-[#12161c]/88 px-2.5 py-1.5 text-[11px] font-mono-hud text-white/95 shadow-md">
+            <span className={stats.fps >= 50 ? 'text-emerald-400 font-semibold' : stats.fps >= 30 ? 'text-amber-300 font-semibold' : 'text-red-400 font-semibold'}>
+              {stats.fps}
             </span>
-            <span className="text-white/35">|</span>
-            <span>{stats.visibleChunks}/{stats.totalChunks}</span>
-            <span className="text-white/35">|</span>
-            <span className="flex items-center gap-1 text-sky-300">
-              <Users className="h-3 w-3" /> {onlineCount}
+            <span className="text-white/25">|</span>
+            <span className="flex items-center gap-1 text-white/85">
+              <Users className="h-3 w-3 text-white/60" /> {onlineCount}
             </span>
+            <span className="text-white/25">|</span>
+            <span className="flex items-center gap-1 text-amber-300 font-semibold">
+              <Coins className="h-3 w-3" /> {economy.coins}
+            </span>
+            {stats.nearestFriend && (
+              <>
+                <span className="text-white/25">|</span>
+                <span className="flex items-center gap-1 text-sky-300">
+                  <Compass className="h-3 w-3" /> {stats.nearestFriend.dist}m
+                </span>
+              </>
+            )}
           </div>
 
           {clanName && (
-            <div className="mc-panel self-start rounded-lg px-2.5 py-1 text-[11px] font-bold text-red-400">
+            <div className="self-start rounded-md border border-red-500/35 bg-[#12161c]/85 px-2 py-0.5 text-[10px] font-bold tracking-wide text-red-400">
               [{clanName.toUpperCase()}]
             </div>
           )}
         </div>
       )}
 
-      {/* Top-Right Compact Action Icons (NO manual theme/day-night toggle) */}
+      {/* Top-Right Cohesive Grouped Toolbar (positioned safely below Telegram UI capsule) */}
       {!inLobby && (
-        <div className="fixed right-3 top-3 z-20 flex flex-wrap justify-end items-center gap-1.5 max-w-[65vw]">
+        <div
+          className="fixed z-20 flex items-center divide-x divide-white/10 rounded-xl border border-white/15 bg-[#12161c]/88 shadow-lg overflow-hidden"
+          style={{ top: 'var(--tg-top-inset, 12px)', right: 'var(--tg-right-inset, 12px)' }}
+        >
           <button
             type="button"
-            onClick={() => {
-              setSettingsOpen(false);
-              setClanOpen(false);
-              setChatOpen(false);
-              setCatalogOpen((v) => !v);
-            }}
+            onClick={() => openModalExclusive('catalog')}
             title={`${t.blocks} (E)`}
-            className="mc-btn flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-white cursor-pointer"
+            className={`flex h-9 w-9 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 text-xs font-medium cursor-pointer transition-colors ${
+              catalogOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
+            }`}
           >
-            <Grid2x2 className="h-4 w-4 text-yellow-300" />
-            <span className="hidden md:inline">{t.blocks}</span>
+            <Grid2x2 className="h-4 w-4" />
+            <span className="hidden lg:inline">{t.blocks}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setCatalogOpen(false);
-              setSettingsOpen(false);
-              setChatOpen(false);
-              setClanOpen((v) => !v);
-              void loadAllClans().then(setClans).catch(() => {});
-            }}
+            onClick={() => openModalExclusive('market')}
+            title="Market"
+            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              marketOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
+            }`}
+          >
+            <ShoppingBag className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openModalExclusive('clan')}
             title={t.clans}
-            className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-red-400 cursor-pointer"
+            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              clanOpen ? 'bg-white/15 text-red-400' : 'text-white/85 hover:bg-white/10'
+            }`}
           >
             <Shield className="h-4 w-4" />
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setCatalogOpen(false);
-              setSettingsOpen(false);
-              setClanOpen(false);
-              setChatOpen((v) => !v);
-            }}
+            onClick={() => openModalExclusive('chat')}
             title={`${t.chat} (T)`}
-            className="mc-btn relative flex h-9 w-9 items-center justify-center rounded-lg text-sky-300 cursor-pointer"
+            className={`relative flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              chatOpen ? 'bg-white/15 text-sky-300' : 'text-white/85 hover:bg-white/10'
+            }`}
           >
             <MessageSquare className="h-4 w-4" />
             {unreadChat > 0 && (
-              <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 text-[9px] font-bold text-white leading-tight">
-                {unreadChat > 9 ? '9+' : unreadChat}
-              </span>
+              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500" />
             )}
           </button>
 
@@ -1068,8 +1519,8 @@ function VoxelGame() {
             type="button"
             onClick={() => void handleToggleMic()}
             title={micOn ? t.micOn : t.micOff}
-            className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-              micOn ? 'border-emerald-400 text-emerald-300' : 'text-white/75'
+            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              micOn ? 'bg-emerald-600/35 text-emerald-300' : 'text-white/75 hover:bg-white/10'
             }`}
           >
             {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
@@ -1077,16 +1528,10 @@ function VoxelGame() {
 
           <button
             type="button"
-            onClick={() => {
-              setCatalogOpen(false);
-              setSettingsOpen(false);
-              setClanOpen(false);
-              setChatOpen(false);
-              setOutfitOpen((v) => !v);
-            }}
+            onClick={() => openModalExclusive('outfit')}
             title={t.outfit}
-            className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-              outfitOpen ? 'border-yellow-400 text-yellow-300' : 'text-pink-300'
+            className={`hidden sm:flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              outfitOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
             }`}
           >
             <Palette className="h-4 w-4" />
@@ -1096,27 +1541,29 @@ function VoxelGame() {
             type="button"
             onClick={handleToggleThirdPerson}
             title={`${t.thirdPersonOn} / ${t.firstPersonOn}`}
-            className={`mc-btn flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-              stats.thirdPerson ? 'border-yellow-400 text-yellow-300' : 'text-white/80'
+            className={`hidden sm:flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              stats.thirdPerson ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
             }`}
           >
             <UserIcon className="h-4 w-4" />
           </button>
 
-          <button type="button" onClick={requestBrowserFullscreen} title="Fullscreen" className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-white/85 cursor-pointer">
+          <button
+            type="button"
+            onClick={requestBrowserFullscreen}
+            title="Fullscreen"
+            className="flex h-9 w-9 items-center justify-center text-white/85 hover:bg-white/10 cursor-pointer transition-colors"
+          >
             <Maximize2 className="h-4 w-4" />
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setCatalogOpen(false);
-              setClanOpen(false);
-              setChatOpen(false);
-              setSettingsOpen((v) => !v);
-            }}
+            onClick={() => openModalExclusive('settings')}
             title={t.settings}
-            className="mc-btn flex h-9 w-9 items-center justify-center rounded-lg text-white/90 cursor-pointer"
+            className={`flex h-9 w-9 items-center justify-center cursor-pointer transition-colors ${
+              settingsOpen ? 'bg-white/15 text-amber-300' : 'text-white/85 hover:bg-white/10'
+            }`}
           >
             <Settings className="h-4 w-4" />
           </button>
@@ -1125,7 +1572,10 @@ function VoxelGame() {
 
       {/* HUD Editor Top Banner */}
       {!inLobby && editingHud && (
-        <div className="fixed left-1/2 top-16 z-30 -translate-x-1/2 mc-panel rounded-xl px-4 py-2.5 flex items-center gap-3">
+        <div
+          className="fixed left-1/2 z-30 -translate-x-1/2 mc-panel rounded-xl px-4 py-2 flex items-center gap-3"
+          style={{ top: 'calc(var(--tg-top-inset, 12px) + 46px)' }}
+        >
           <span className="text-xs font-semibold text-yellow-300 flex items-center gap-1.5">
             <Move className="h-4 w-4" /> {t.dragHint}
           </span>
@@ -1146,9 +1596,12 @@ function VoxelGame() {
         </div>
       )}
 
-      {/* Bed 3-Second Save Button / Toast / 100 HP Bar above Hotbar */}
+      {/* Context Action Buttons / Bed Save / Toast / 100 HP Bar above Hotbar */}
       {!inLobby && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[74px] z-20 flex flex-col items-center gap-1.5">
+        <div
+          className="pointer-events-none fixed inset-x-0 z-20 flex flex-col items-center gap-1.5"
+          style={{ bottom: 'calc(var(--tg-bottom-inset, 10px) + 56px)' }}
+        >
           {bedSavingPct !== null && (
             <div className="mc-panel w-56 rounded-xl p-2.5 space-y-1.5">
               <div className="flex items-center justify-between text-xs font-semibold text-white">
@@ -1167,9 +1620,29 @@ function VoxelGame() {
             <button
               type="button"
               onClick={startBedSave}
-              className="pointer-events-auto flex items-center gap-2 rounded-xl border-2 border-red-300/80 bg-red-600/90 hover:bg-red-500 px-4 py-2 text-xs font-bold text-white shadow-xl cursor-pointer"
+              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-red-300/70 bg-red-600/90 hover:bg-red-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-xl cursor-pointer"
             >
               <BedDouble className="h-4 w-4" /> {t.saveBed} [B]
+            </button>
+          )}
+
+          {stats.lookingAtChest && !anyModal && !editingHud && (
+            <button
+              type="button"
+              onClick={() => setActiveChestKey(`${stats.lookingAtChest!.x},${stats.lookingAtChest!.y},${stats.lookingAtChest!.z}`)}
+              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-700/90 hover:bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xl cursor-pointer"
+            >
+              <Package className="h-4 w-4" /> Sandığı Aç
+            </button>
+          )}
+
+          {stats.lookingAtSign && !anyModal && !editingHud && (
+            <button
+              type="button"
+              onClick={() => setActiveSignCoords({ wx: stats.lookingAtSign!.x, wy: stats.lookingAtSign!.y, wz: stats.lookingAtSign!.z })}
+              className="pointer-events-auto flex items-center gap-2 rounded-xl border border-white/40 bg-[#12161c]/90 hover:bg-[#1e242d] px-3.5 py-1.5 text-xs font-bold text-amber-200 shadow-xl cursor-pointer"
+            >
+              <Type className="h-4 w-4" /> Tabelanı Düzəlt
             </button>
           )}
 
@@ -1192,28 +1665,29 @@ function VoxelGame() {
         </div>
       )}
 
-      {/* Customizable Mobile Controls (Always active on touch & in Edit mode) */}
-      {!inLobby && !anyModal && (
-        <div className={editingHud ? 'block' : 'block sm:hidden'}>
-          <TouchPad
-            prefs={hudPrefs}
-            editing={editingHud}
-            breakLabel={t.breakLabel}
-            placeLabel={t.placeLabel}
-            jumpLabel={t.jumpLabel}
-            onUpdatePrefs={updatePrefs}
-            onMove={(x, z) => engineRef.current?.setMobileMove(x, z)}
-            onJump={(active) => engineRef.current?.setMobileJump(active)}
-            onBreak={() => engineRef.current?.breakTarget()}
-            onPlace={() => engineRef.current?.placeTarget()}
-          />
-        </div>
+      {/* Customizable Mobile Controls (stays visible in BOTH portrait AND landscape on touch devices!) */}
+      {!inLobby && !anyModal && (editingHud || isTouch) && (
+        <TouchPad
+          prefs={hudPrefs}
+          editing={editingHud}
+          breakLabel={t.breakLabel}
+          placeLabel={t.placeLabel}
+          jumpLabel={t.jumpLabel}
+          onUpdatePrefs={updatePrefs}
+          onMove={(x, z) => engineRef.current?.setMobileMove(x, z)}
+          onJump={(active) => engineRef.current?.setMobileJump(active)}
+          onBreak={() => engineRef.current?.breakTarget()}
+          onPlace={() => engineRef.current?.placeTarget()}
+        />
       )}
 
       {/* Classic 9-Slot Hotbar */}
       {!inLobby && (
-        <div className="fixed inset-x-0 bottom-3 z-20 flex justify-center px-2">
-          <div className="flex items-center gap-1 rounded-xl bg-black/60 p-1 border border-white/15">
+        <div
+          className="fixed inset-x-0 z-20 flex justify-center px-2"
+          style={{ bottom: 'var(--tg-bottom-inset, 10px)' }}
+        >
+          <div className="flex items-center gap-1 rounded-xl bg-black/65 p-1 border border-white/15">
             {hotbar.map((blockId, idx) => {
               const def = BLOCKS[blockId];
               const isSelected = idx === activeSlot;
@@ -1226,14 +1700,14 @@ function VoxelGame() {
                     if (def) showToast(def.name);
                   }}
                   title={def?.name}
-                  className={`relative flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-md transition-transform cursor-pointer ${
+                  className={`relative flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-md transition-transform cursor-pointer ${
                     isSelected ? 'mc-slot-active scale-105' : 'mc-slot hover:border-white/40'
                   }`}
                 >
                   <img
                     src={atlas.icons[blockId]}
                     alt={def?.name ?? ''}
-                    className="h-8 w-8 sm:h-9 sm:w-9 pixelated pointer-events-none"
+                    className="h-7 w-7 sm:h-8 sm:w-8 pixelated pointer-events-none"
                     draggable={false}
                   />
                   <span className="absolute left-1 top-0.5 text-[9px] font-mono-hud text-white/60">{idx + 1}</span>
@@ -1290,11 +1764,12 @@ function VoxelGame() {
               </button>
             </div>
 
-            <div className="flex gap-2 py-3">
+            <div className="flex flex-wrap gap-2 py-3">
               {([
                 ['all', t.all],
                 ['blocks', t.houseBlocks],
                 ['lights', t.lights],
+                ['special', 'Əşyalar'],
               ] as Array<[CatalogTab, string]>).map(([id, label]) => (
                 <button
                   key={id}
@@ -1362,6 +1837,38 @@ function VoxelGame() {
           clanName={clanName}
           onChange={setAvatarColors}
           onSaveAndClose={() => void handleSaveOutfit()}
+        />
+      )}
+
+      {/* Market Modal (Sell Silver/Gold, Buy Tools/Swords/Armor/Items) */}
+      {marketOpen && (
+        <MarketModal
+          economy={economy}
+          onSell={handleSell}
+          onBuy={handleBuy}
+          onClose={() => setMarketOpen(false)}
+        />
+      )}
+
+      {/* 20-Slot Stackable Chest Modal */}
+      {activeChestKey && (
+        <ChestModal
+          chestKey={activeChestKey}
+          slots={chests[activeChestKey] ?? createEmptyChest()}
+          bag={economy.bag}
+          onDeposit={handleDepositChest}
+          onWithdraw={handleWithdrawChest}
+          onClose={() => setActiveChestKey(null)}
+        />
+      )}
+
+      {/* Custom 3D Sign / Tabela Editor Modal */}
+      {activeSignCoords && (
+        <SignModal
+          coords={activeSignCoords}
+          initial={signs[`${activeSignCoords.wx},${activeSignCoords.wy},${activeSignCoords.wz}`] ?? null}
+          onSave={handleSaveSign}
+          onClose={() => setActiveSignCoords(null)}
         />
       )}
 
@@ -1536,7 +2043,53 @@ function VoxelGame() {
               />
             </div>
 
+            {/* Current Gear Summary */}
+            <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
+              <div className="rounded-lg bg-white/5 border border-white/10 px-2 py-1.5">
+                <div className="text-white/50">Kazma</div>
+                <div className="font-semibold text-white truncate">{pickaxeName(economy.pickaxeTier)}</div>
+              </div>
+              <div className="rounded-lg bg-white/5 border border-white/10 px-2 py-1.5">
+                <div className="text-white/50">Silah</div>
+                <div className="font-semibold text-white truncate">{swordName(economy.swordTier)}</div>
+              </div>
+              <div className="rounded-lg bg-white/5 border border-white/10 px-2 py-1.5">
+                <div className="text-white/50">Zireh</div>
+                <div className="font-semibold text-sky-300 truncate">Lv.{economy.armorTier}</div>
+              </div>
+            </div>
+
             <div className="flex flex-col gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-2 sm:hidden">
+                <button
+                  type="button"
+                  onClick={() => openModalExclusive('outfit')}
+                  className="mc-btn flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Palette className="h-3.5 w-3.5 text-amber-300" /> {t.outfit}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleToggleThirdPerson();
+                    setSettingsOpen(false);
+                  }}
+                  className="mc-btn flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <UserIcon className="h-3.5 w-3.5 text-sky-300" /> {stats.thirdPerson ? '1P' : '3P'}
+                </button>
+              </div>
+
+              {stats.nearestFriend && (
+                <button
+                  type="button"
+                  onClick={handleTeleportToFriend}
+                  className="w-full flex items-center justify-center gap-2 rounded-lg bg-sky-600/90 hover:bg-sky-500 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  <Compass className="h-4 w-4" /> Dostun yanına get ({stats.nearestFriend.name} • {stats.nearestFriend.dist}m)
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {

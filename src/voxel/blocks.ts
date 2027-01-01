@@ -1,5 +1,5 @@
-export type BlockCategory = 'blocks' | 'lights';
-export type BlockShape = 'cube' | 'torch' | 'lantern' | 'bed' | 'fruit';
+export type BlockCategory = 'blocks' | 'lights' | 'special';
+export type BlockShape = 'cube' | 'torch' | 'lantern' | 'bed' | 'fruit' | 'chest' | 'door' | 'flag' | 'sign';
 
 export const BLOCK_ID = {
   AIR: 0,
@@ -31,6 +31,13 @@ export const BLOCK_ID = {
   WARM_LAMP: 25,
   BED: 26,
   FRUIT: 27,
+  // Mining ores & special interactive blocks
+  ORE_SILVER: 28,
+  ORE_GOLD: 29,
+  CHEST: 30,
+  LOCKED_DOOR: 31,
+  CLAN_FLAG: 32,
+  SIGN: 33,
 } as const;
 
 export type BlockId = (typeof BLOCK_ID)[keyof typeof BLOCK_ID];
@@ -46,14 +53,16 @@ export interface BlockDef {
   emissive: boolean;
   unbreakable?: boolean;
   hidden?: boolean;
+  // Tool mining requirements (0 = any, 1 = iron pickaxe, 2 = gold/diamond pickaxe)
+  minPickaxeTier?: number;
+  hardness?: number; // Hits required to break
+  requiresSwordTier?: number; // For locked doors (2 = gold/diamond sword)
   lightColor?: number;
   lightIntensity?: number;
   lightDistance?: number;
-  // Atlas tile indices (col, row -> single flat index in 8x8 atlas)
   tileTop: number;
   tileSide: number;
   tileBottom: number;
-  // Fallback accent color for particles
   color: number;
 }
 
@@ -92,6 +101,14 @@ export const TILE = {
   BED_SIDE: 30,
   BED_PILLOW: 31,
   FRUIT: 32,
+  ORE_SILVER: 33,
+  ORE_GOLD: 34,
+  CHEST_TOP: 35,
+  CHEST_FRONT: 36,
+  CHEST_SIDE: 37,
+  LOCKED_DOOR: 38,
+  CLAN_FLAG: 39,
+  SIGN_WOOD: 40,
 } as const;
 
 export const BLOCKS: Record<number, BlockDef> = {
@@ -132,6 +149,8 @@ export const BLOCKS: Record<number, BlockDef> = {
     opaque: true,
     transparent: false,
     emissive: false,
+    minPickaxeTier: 1, // Cannot break with bare hand / wooden pickaxe!
+    hardness: 3,
     tileTop: TILE.STONE,
     tileSide: TILE.STONE,
     tileBottom: TILE.STONE,
@@ -146,6 +165,8 @@ export const BLOCKS: Record<number, BlockDef> = {
     opaque: true,
     transparent: false,
     emissive: false,
+    minPickaxeTier: 1,
+    hardness: 3,
     tileTop: TILE.COBBLESTONE,
     tileSide: TILE.COBBLESTONE,
     tileBottom: TILE.COBBLESTONE,
@@ -349,9 +370,9 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BLOCK_ID.WOOD_DOOR]: {
     id: BLOCK_ID.WOOD_DOOR,
-    name: 'Qapı Bloku',
+    name: 'Taxta Qapı',
     category: 'blocks',
-    shape: 'cube',
+    shape: 'door',
     solid: false,
     opaque: false,
     transparent: true,
@@ -377,7 +398,7 @@ export const BLOCKS: Record<number, BlockDef> = {
     tileBottom: TILE.BEDROCK,
     color: 0x3b3d40,
   },
-  // Light items
+  // Light items (auto-stick flush to adjacent wall/ceiling/floor!)
   [BLOCK_ID.TORCH]: {
     id: BLOCK_ID.TORCH,
     name: 'Məşəl',
@@ -466,7 +487,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   [BLOCK_ID.BED]: {
     id: BLOCK_ID.BED,
     name: 'Yataq (Save)',
-    category: 'blocks',
+    category: 'special',
     shape: 'bed',
     solid: false,
     opaque: false,
@@ -480,7 +501,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   [BLOCK_ID.FRUIT]: {
     id: BLOCK_ID.FRUIT,
     name: 'Meyvə (+20 Can)',
-    category: 'blocks',
+    category: 'special',
     shape: 'fruit',
     solid: false,
     opaque: false,
@@ -492,6 +513,100 @@ export const BLOCKS: Record<number, BlockDef> = {
     tileBottom: TILE.FRUIT,
     color: 0xf03e3e,
   },
+  // Ores
+  [BLOCK_ID.ORE_SILVER]: {
+    id: BLOCK_ID.ORE_SILVER,
+    name: 'Gümüş Mədəni',
+    category: 'special',
+    shape: 'cube',
+    solid: true,
+    opaque: true,
+    transparent: false,
+    emissive: false,
+    hidden: true,
+    minPickaxeTier: 1, // Needs Iron Pickaxe+
+    hardness: 4,
+    tileTop: TILE.ORE_SILVER,
+    tileSide: TILE.ORE_SILVER,
+    tileBottom: TILE.ORE_SILVER,
+    color: 0xcbd5e1,
+  },
+  [BLOCK_ID.ORE_GOLD]: {
+    id: BLOCK_ID.ORE_GOLD,
+    name: 'Qızıl Mədəni',
+    category: 'special',
+    shape: 'cube',
+    solid: true,
+    opaque: true,
+    transparent: false,
+    emissive: false,
+    hidden: true,
+    minPickaxeTier: 2, // Needs Gold/Diamond Pickaxe+
+    hardness: 5,
+    tileTop: TILE.ORE_GOLD,
+    tileSide: TILE.ORE_GOLD,
+    tileBottom: TILE.ORE_GOLD,
+    color: 0xfacc15,
+  },
+  // Interactive special blocks
+  [BLOCK_ID.CHEST]: {
+    id: BLOCK_ID.CHEST,
+    name: 'Sandıq (20 yer)',
+    category: 'special',
+    shape: 'chest',
+    solid: true,
+    opaque: false,
+    transparent: false,
+    emissive: false,
+    tileTop: TILE.CHEST_TOP,
+    tileSide: TILE.CHEST_SIDE,
+    tileBottom: TILE.CHEST_TOP,
+    color: 0xb47b34,
+  },
+  [BLOCK_ID.LOCKED_DOOR]: {
+    id: BLOCK_ID.LOCKED_DOOR,
+    name: 'Kilitli Qapı',
+    category: 'special',
+    shape: 'door',
+    solid: true,
+    opaque: false,
+    transparent: false,
+    emissive: false,
+    requiresSwordTier: 2, // Requires Gold or Diamond Sword!
+    hardness: 6,
+    tileTop: TILE.LOCKED_DOOR,
+    tileSide: TILE.LOCKED_DOOR,
+    tileBottom: TILE.LOCKED_DOOR,
+    color: 0x64748b,
+  },
+  [BLOCK_ID.CLAN_FLAG]: {
+    id: BLOCK_ID.CLAN_FLAG,
+    name: 'Klan Bayrağı',
+    category: 'special',
+    shape: 'flag',
+    solid: false,
+    opaque: false,
+    transparent: false,
+    emissive: false,
+    tileTop: TILE.CLAN_FLAG,
+    tileSide: TILE.CLAN_FLAG,
+    tileBottom: TILE.OAK_LOG_SIDE,
+    color: 0xdc2626,
+  },
+  [BLOCK_ID.SIGN]: {
+    id: BLOCK_ID.SIGN,
+    name: 'Tabela (Yazı)',
+    category: 'special',
+    shape: 'sign',
+    solid: false,
+    opaque: false,
+    transparent: false,
+    emissive: false,
+    tileTop: TILE.SIGN_WOOD,
+    tileSide: TILE.SIGN_WOOD,
+    tileBottom: TILE.OAK_LOG_SIDE,
+    color: 0xc89a5c,
+  },
 };
 
 export const PLACEABLE_BLOCKS: BlockDef[] = Object.values(BLOCKS).filter((b) => !b.hidden);
@@ -499,13 +614,13 @@ export const PLACEABLE_BLOCKS: BlockDef[] = Object.values(BLOCKS).filter((b) => 
 export const DEFAULT_HOTBAR: BlockId[] = [
   BLOCK_ID.OAK_PLANKS,
   BLOCK_ID.BRICKS,
-  BLOCK_ID.WHITE_CONCRETE,
-  BLOCK_ID.RED_ROOF,
   BLOCK_ID.GLASS,
-  BLOCK_ID.WOOD_DOOR,
+  BLOCK_ID.LOCKED_DOOR,
+  BLOCK_ID.CHEST,
+  BLOCK_ID.SIGN,
   BLOCK_ID.BED,
   BLOCK_ID.TORCH,
-  BLOCK_ID.LANTERN,
+  BLOCK_ID.CLAN_FLAG,
 ];
 
 export function isLightBlock(id: number): boolean {

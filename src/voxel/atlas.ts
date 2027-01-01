@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BLOCKS, TILE, type BlockId } from './blocks';
+import { BLOCK_ID, BLOCKS, TILE, type BlockId } from './blocks';
 
 export const ATLAS_GRID = 8;
 export const TILE_PX = 16;
@@ -477,6 +477,101 @@ function drawAtlas(canvas: HTMLCanvasElement): void {
       }
     }
   }
+
+  // Silver Ore (stone flecked with shimmering silver-white veins)
+  {
+    fillNoisy(ctx, TILE.ORE_SILVER, 0x8a8d91, 18, 121);
+    const [ox, oy] = tileOrigin(TILE.ORE_SILVER);
+    const specks = [[3,3],[4,3],[4,4],[9,2],[10,2],[10,3],[11,3],[2,10],[3,10],[3,11],[8,8],[9,8],[9,9],[12,11],[13,11],[12,12],[6,12],[7,12]];
+    for (const [x, y] of specks) {
+      const hi = (x + y) % 2 === 0 ? 18 : -10;
+      putPx(ctx, ox, oy, x, y, 210 + hi, 224 + hi, 240 + hi);
+    }
+  }
+
+  // Gold Ore (stone flecked with rich warm gold nuggets)
+  {
+    fillNoisy(ctx, TILE.ORE_GOLD, 0x85888d, 18, 122);
+    const [ox, oy] = tileOrigin(TILE.ORE_GOLD);
+    const specks = [[2,4],[3,4],[3,5],[4,5],[10,3],[11,3],[11,4],[12,4],[6,8],[7,8],[7,9],[8,9],[3,11],[4,11],[4,12],[11,11],[12,11],[12,12]];
+    for (const [x, y] of specks) {
+      const hi = (x + y) % 2 === 0 ? 15 : -12;
+      putPx(ctx, ox, oy, x, y, 248 + hi * 0.3, 202 + hi, 38 + hi * 0.4);
+    }
+  }
+
+  // Chest Top / Side / Front
+  {
+    fillNoisy(ctx, TILE.CHEST_TOP, 0xa86f2d, 14, 131);
+    const [ox, oy] = tileOrigin(TILE.CHEST_TOP);
+    for (let i = 0; i < 16; i++) {
+      putPx(ctx, ox, oy, i, 0, 52, 34, 16);
+      putPx(ctx, ox, oy, i, 15, 52, 34, 16);
+      putPx(ctx, ox, oy, 0, i, 52, 34, 16);
+      putPx(ctx, ox, oy, 15, i, 52, 34, 16);
+    }
+  }
+  {
+    fillNoisy(ctx, TILE.CHEST_SIDE, 0x9b6426, 14, 132);
+    const [ox, oy] = tileOrigin(TILE.CHEST_SIDE);
+    for (let i = 0; i < 16; i++) {
+      putPx(ctx, ox, oy, i, 0, 52, 34, 16);
+      putPx(ctx, ox, oy, i, 5, 48, 30, 14);
+      putPx(ctx, ox, oy, i, 15, 52, 34, 16);
+      putPx(ctx, ox, oy, 0, i, 52, 34, 16);
+      putPx(ctx, ox, oy, 15, i, 52, 34, 16);
+    }
+  }
+  {
+    fillNoisy(ctx, TILE.CHEST_FRONT, 0xb2752e, 14, 133);
+    const [ox, oy] = tileOrigin(TILE.CHEST_FRONT);
+    for (let i = 0; i < 16; i++) {
+      putPx(ctx, ox, oy, i, 0, 52, 34, 16);
+      putPx(ctx, ox, oy, i, 5, 48, 30, 14);
+      putPx(ctx, ox, oy, i, 15, 52, 34, 16);
+      putPx(ctx, ox, oy, 0, i, 52, 34, 16);
+      putPx(ctx, ox, oy, 15, i, 52, 34, 16);
+    }
+    // Silver clasp latch
+    for (let y = 4; y <= 7; y++) {
+      for (let x = 6; x <= 9; x++) {
+        putPx(ctx, ox, oy, x, y, 226, 232, 240);
+      }
+    }
+    putPx(ctx, ox, oy, 7, 6, 40, 44, 52);
+  }
+
+  // Locked Iron-Reinforced Door
+  {
+    fillNoisy(ctx, TILE.LOCKED_DOOR, 0x475569, 14, 141);
+    const [ox, oy] = tileOrigin(TILE.LOCKED_DOOR);
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (x === 0 || x === 15 || y === 0 || y === 15 || y === 5 || y === 10) {
+          putPx(ctx, ox, oy, x, y, 30, 41, 59);
+        }
+      }
+    }
+    // Golden padlock icon in center
+    for (let y = 6; y <= 9; y++) {
+      for (let x = 6; x <= 9; x++) putPx(ctx, ox, oy, x, y, 245, 198, 42);
+    }
+    putPx(ctx, ox, oy, 7, 7, 45, 32, 10);
+    putPx(ctx, ox, oy, 8, 7, 45, 32, 10);
+  }
+
+  // Clan Flag cloth
+  {
+    fillNoisy(ctx, TILE.CLAN_FLAG, 0xdc2626, 16, 151);
+    const [ox, oy] = tileOrigin(TILE.CLAN_FLAG);
+    for (let i = 0; i < 16; i++) {
+      putPx(ctx, ox, oy, i, 0, 250, 204, 21);
+      putPx(ctx, ox, oy, i, 15, 250, 204, 21);
+    }
+  }
+
+  // Sign Wood plank
+  fillPlanks(ctx, TILE.SIGN_WOOD, 0xc79856, 0x8d6332, 161);
 }
 
 export interface AtlasBundle {
@@ -539,6 +634,54 @@ function renderBlockIcon(atlasCanvas: HTMLCanvasElement, blockId: BlockId): stri
     ctx.fillRect(14, 14, 14, 18);
     ctx.fillStyle = '#ffd6a5';
     ctx.fillRect(16, 16, 5, 5);
+    return c.toDataURL();
+  }
+
+  if (def.shape === 'chest') {
+    ctx.fillStyle = '#3b2410';
+    ctx.fillRect(6, 10, 36, 30);
+    ctx.fillStyle = '#b47b34';
+    ctx.fillRect(9, 13, 30, 24);
+    ctx.fillStyle = '#4a3118';
+    ctx.fillRect(6, 22, 36, 3);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(20, 19, 8, 8);
+    ctx.fillStyle = '#1f2937';
+    ctx.fillRect(23, 22, 2, 3);
+    return c.toDataURL();
+  }
+
+  if (def.shape === 'door') {
+    ctx.fillStyle = blockId === BLOCK_ID.LOCKED_DOOR ? '#1e293b' : '#4a3118';
+    ctx.fillRect(12, 4, 24, 40);
+    ctx.fillStyle = blockId === BLOCK_ID.LOCKED_DOOR ? '#475569' : '#9c6c3b';
+    ctx.fillRect(15, 7, 18, 34);
+    ctx.fillStyle = blockId === BLOCK_ID.LOCKED_DOOR ? '#facc15' : '#cbd5e1';
+    ctx.fillRect(27, 22, 5, 6);
+    return c.toDataURL();
+  }
+
+  if (def.shape === 'flag') {
+    ctx.fillStyle = '#6b4d2e';
+    ctx.fillRect(12, 6, 4, 38);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(16, 8, 22, 16);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(16, 8, 22, 2);
+    ctx.fillRect(16, 22, 22, 2);
+    return c.toDataURL();
+  }
+
+  if (def.shape === 'sign') {
+    ctx.fillStyle = '#6b4d2e';
+    ctx.fillRect(21, 28, 6, 16);
+    ctx.fillStyle = '#8b5e34';
+    ctx.fillRect(6, 10, 36, 20);
+    ctx.fillStyle = '#c99b5d';
+    ctx.fillRect(8, 12, 32, 16);
+    ctx.fillStyle = '#3b2410';
+    ctx.fillRect(12, 16, 24, 2);
+    ctx.fillRect(14, 21, 18, 2);
     return c.toDataURL();
   }
 

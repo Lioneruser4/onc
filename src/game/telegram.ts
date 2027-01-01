@@ -5,11 +5,24 @@ export interface PlayerIdentity {
   fromTelegram: boolean;
 }
 
+interface SafeInset {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+}
+
 interface TelegramWebApp {
   ready?: () => void;
   expand?: () => void;
   requestFullscreen?: () => void;
   disableVerticalSwipes?: () => void;
+  lockOrientation?: () => void;
+  isFullscreen?: boolean;
+  safeAreaInset?: SafeInset;
+  contentSafeAreaInset?: SafeInset;
+  onEvent?: (event: string, cb: () => void) => void;
+  offEvent?: (event: string, cb: () => void) => void;
   initData?: string;
   initDataUnsafe?: {
     user?: {
@@ -41,6 +54,37 @@ function sanitizeName(raw: string): string {
   return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 28);
 }
 
+export function isTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0 ||
+    window.matchMedia('(pointer: coarse)').matches
+  );
+}
+
+export function syncTelegramSafeArea(): void {
+  const tg = window.Telegram?.WebApp;
+  const root = document.documentElement;
+  if (tg) {
+    const topSafe = (tg.safeAreaInset?.top ?? 0) + (tg.contentSafeAreaInset?.top ?? 0);
+    const botSafe = Math.max(tg.safeAreaInset?.bottom ?? 0, tg.contentSafeAreaInset?.bottom ?? 0);
+    const leftSafe = Math.max(tg.safeAreaInset?.left ?? 0, tg.contentSafeAreaInset?.left ?? 0);
+    const rightSafe = Math.max(tg.safeAreaInset?.right ?? 0, tg.contentSafeAreaInset?.right ?? 0);
+    // In Telegram Mini App fullscreen mode, native Close / More capsule sits ~48–60px from top
+    const minTop = tg.initData || tg.isFullscreen ? 58 : 12;
+    root.style.setProperty('--tg-top-inset', `${Math.max(minTop, topSafe + 8)}px`);
+    root.style.setProperty('--tg-bottom-inset', `${Math.max(10, botSafe)}px`);
+    root.style.setProperty('--tg-left-inset', `${Math.max(10, leftSafe)}px`);
+    root.style.setProperty('--tg-right-inset', `${Math.max(10, rightSafe)}px`);
+  } else {
+    root.style.setProperty('--tg-top-inset', '12px');
+    root.style.setProperty('--tg-bottom-inset', '12px');
+    root.style.setProperty('--tg-left-inset', '12px');
+    root.style.setProperty('--tg-right-inset', '12px');
+  }
+}
+
 export function tryLockLandscape(): void {
   try {
     const orient = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
@@ -48,7 +92,7 @@ export function tryLockLandscape(): void {
       void orient.lock('landscape').catch(() => {});
     }
   } catch {
-    // Orientation lock may not be permitted outside user gesture
+    // Orientation lock may not be permitted in restricted webviews
   }
 }
 
@@ -60,10 +104,15 @@ export function initTelegramFullscreen(): void {
       tg.expand?.();
       tg.disableVerticalSwipes?.();
       tg.requestFullscreen?.();
+      tg.onEvent?.('safeAreaChanged', syncTelegramSafeArea);
+      tg.onEvent?.('contentSafeAreaChanged', syncTelegramSafeArea);
+      tg.onEvent?.('fullscreenChanged', syncTelegramSafeArea);
+      tg.onEvent?.('viewportChanged', syncTelegramSafeArea);
     } catch {
       // Fallback cleanly in older Telegram clients
     }
   }
+  syncTelegramSafeArea();
   tryLockLandscape();
 }
 
@@ -72,6 +121,7 @@ export function requestBrowserFullscreen(): void {
   if (tg?.requestFullscreen) {
     try {
       tg.requestFullscreen();
+      syncTelegramSafeArea();
       tryLockLandscape();
       return;
     } catch {
@@ -80,7 +130,10 @@ export function requestBrowserFullscreen(): void {
   }
   try {
     if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.().then(() => tryLockLandscape()).catch(() => {});
+      void document.documentElement.requestFullscreen?.().then(() => {
+        tryLockLandscape();
+        syncTelegramSafeArea();
+      }).catch(() => {});
     } else {
       void document.exitFullscreen?.();
     }
@@ -105,7 +158,6 @@ export function getPlayerIdentity(): PlayerIdentity {
     };
   }
 
-  // Persistent web identity for GitHub Pages / desktop testing
   let playerId = '';
   let name = '';
   try {

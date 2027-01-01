@@ -2,15 +2,15 @@ import { BLOCK_ID, isLightBlock } from './blocks';
 import { decodeChunkDeltas, parseChunkKey, type ChunkDeltaMap } from '../firebase/worldStore';
 
 export const CHUNK_SIZE = 16;
-export const CHUNK_HEIGHT = 80; // Deep underground + tall Minecraft mountains!
-export const CHUNK_HALF_GRID = 8; // 16 x 16 chunks = 256 x 256 huge world
+export const CHUNK_HEIGHT = 96; // Bigger underground + tall dramatic Minecraft mountains!
+export const CHUNK_HALF_GRID = 12; // 24 x 24 chunks = HUGE 384 x 384 world!
 export const MIN_CHUNK = -CHUNK_HALF_GRID;
 export const MAX_CHUNK = CHUNK_HALF_GRID - 1;
 export const WORLD_MIN_X = MIN_CHUNK * CHUNK_SIZE;
 export const WORLD_MAX_X = (MAX_CHUNK + 1) * CHUNK_SIZE - 1;
 export const WORLD_MIN_Z = MIN_CHUNK * CHUNK_SIZE;
 export const WORLD_MAX_Z = (MAX_CHUNK + 1) * CHUNK_SIZE - 1;
-export const GROUND_Y = 22; // Deep 22-block underground beneath meadows!
+export const GROUND_Y = 22;
 
 export interface LightSourcePos {
   x: number;
@@ -39,9 +39,15 @@ export function worldToChunk(wx: number, wz: number): [number, number] {
   return [Math.floor(wx / CHUNK_SIZE), Math.floor(wz / CHUNK_SIZE)];
 }
 
-// Deterministic fast hash & smooth 2D value noise (zero Firebase storage for entire terrain!)
+// Fast deterministic hash & smooth 2D noise (0 Firebase bytes for entire terrain!)
 function hash2(x: number, z: number, seed = 1337): number {
   let n = Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function hash3(x: number, y: number, z: number, seed = 2027): number {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483647) + Math.imul(seed, 1442695041);
   n = (n ^ (n >>> 13)) * 1274126177;
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
 }
@@ -75,46 +81,56 @@ function fbm(x: number, z: number): number {
   return value / norm;
 }
 
-// Deterministic terrain height with flat starter meadow near (0,0) and tall dramatic mountains further out
+// Flat friendly spawn meadow + TALL dramatic Minecraft mountains for mining!
 export function getTerrainHeight(wx: number, wz: number): number {
   const distFromSpawn = Math.hypot(wx, wz);
-  // Keep a friendly gently-flat meadow around spawn for starter houses
   const spawnBlend = Math.min(1, Math.max(0, (distFromSpawn - 14) / 22));
 
-  const rolling = (fbm(wx * 0.028, wz * 0.028) - 0.45) * 14;
-  // Dramatic mountain ridges
-  const mNoise = smoothNoise(wx * 0.015, wz * 0.015, 919);
-  const ridge = Math.max(0, mNoise - 0.56) * 2.25;
-  const mountain = ridge * ridge * 26;
+  const rolling = (fbm(wx * 0.025, wz * 0.025) - 0.44) * 18;
+  // Much taller mountain peaks (up to y ~ 74!)
+  const mNoise = smoothNoise(wx * 0.014, wz * 0.014, 919);
+  const ridge = Math.max(0, mNoise - 0.48) * 2.4;
+  const mountain = ridge * ridge * 38;
 
   const h = GROUND_Y + (rolling + mountain) * spawnBlend;
   return Math.max(12, Math.min(CHUNK_HEIGHT - 16, Math.round(h)));
 }
 
-// Deterministic tree placement on flat grass spots away from spawn
 function getTreeHeightAt(wx: number, wz: number): number {
   if (Math.hypot(wx, wz) < 12) return 0;
-  // Grid-spaced candidate spots so trees never crowd together
   if ((((wx % 7) + 7) % 7) !== 3 || (((wz % 7) + 7) % 7) !== 3) return 0;
   const r = hash2(wx, wz, 771);
   if (r < 0.62) return 0;
   const h = getTerrainHeight(wx, wz);
-  // Avoid rocky mountain peaks above y=34
-  if (h > 34) return 0;
-  return 4 + Math.floor(hash2(wx, wz, 887) * 3); // height 4..6
+  if (h > 36) return 0;
+  return 4 + Math.floor(hash2(wx, wz, 887) * 3);
+}
+
+// Deterministic silver/gold ore placement inside stone cliffs & underground
+function pickStoneOrOre(wx: number, wy: number, wz: number, h: number): number {
+  if (wy <= 1) return BLOCK_ID.STONE;
+  const exposedMountain = h >= 34 && wy >= 20;
+  const deep = wy <= 20;
+  if (!exposedMountain && !deep) return BLOCK_ID.STONE;
+
+  const r = hash3(wx, wy, wz, 613);
+  // Gold is rarer and deeper/higher on tall rocky cliffs
+  if (r > 0.968 && (wy <= 14 || h >= 44)) return BLOCK_ID.ORE_GOLD;
+  // Silver is more common inside cliffs & underground
+  if (r > 0.92 && r <= 0.968) return BLOCK_ID.ORE_SILVER;
+  return BLOCK_ID.STONE;
 }
 
 export function baseTerrainBlock(wx: number, wy: number, wz: number): number {
   if (wy === 0) return BLOCK_ID.BEDROCK;
   const h = getTerrainHeight(wx, wz);
-  if (wy < h - 4) return BLOCK_ID.STONE;
-  if (wy < h) return h >= 37 ? BLOCK_ID.STONE : BLOCK_ID.DIRT;
-  if (wy === h) return h >= 38 ? BLOCK_ID.STONE : BLOCK_ID.GRASS;
+  if (wy < h - 4) return pickStoneOrOre(wx, wy, wz, h);
+  if (wy < h) return h >= 38 ? pickStoneOrOre(wx, wy, wz, h) : BLOCK_ID.DIRT;
+  if (wy === h) return h >= 39 ? pickStoneOrOre(wx, wy, wz, h) : BLOCK_ID.GRASS;
   return BLOCK_ID.AIR;
 }
 
 export class VoxelWorldData {
-  // Sparse chunk delta maps: only blocks altered by players are persisted in Firebase!
   readonly deltas = new Map<string, Map<number, number>>();
   readonly chunks = new Map<string, Uint8Array>();
   readonly chunkLights = new Map<string, LightSourcePos[]>();
@@ -139,7 +155,7 @@ export class VoxelWorldData {
       const baseWX = cx * CHUNK_SIZE;
       const baseWZ = cz * CHUNK_SIZE;
 
-      // 1. Fill deep underground + rolling hills + tall mountains
+      // 1. Deep underground + rolling hills + TALL ore-rich mountains
       for (let lz = 0; lz < CHUNK_SIZE; lz++) {
         const wz = baseWZ + lz;
         for (let lx = 0; lx < CHUNK_SIZE; lx++) {
@@ -147,17 +163,17 @@ export class VoxelWorldData {
           const h = getTerrainHeight(wx, wz);
           const colOffset = lz * CHUNK_SIZE + lx;
           arr[colOffset] = BLOCK_ID.BEDROCK;
-          const stoneTop = h >= 37 ? h : h - 4;
+          const stoneTop = h >= 38 ? h : h - 4;
           for (let y = 1; y <= h; y++) {
             const idx = y * CHUNK_SIZE * CHUNK_SIZE + colOffset;
-            if (y <= stoneTop) arr[idx] = BLOCK_ID.STONE;
+            if (y <= stoneTop) arr[idx] = pickStoneOrOre(wx, y, wz, h);
             else if (y < h) arr[idx] = BLOCK_ID.DIRT;
-            else arr[idx] = h >= 38 ? BLOCK_ID.STONE : BLOCK_ID.GRASS;
+            else arr[idx] = h >= 39 ? pickStoneOrOre(wx, y, wz, h) : BLOCK_ID.GRASS;
           }
         }
       }
 
-      // 2. Place natural Minecraft oak trees (including canopies crossing nearby chunk borders)
+      // 2. Oak trees + juicy hanging fruits (+20 HP)
       for (let dz = -2; dz <= CHUNK_SIZE + 1; dz++) {
         const twz = baseWZ + dz;
         for (let dx = -2; dx <= CHUNK_SIZE + 1; dx++) {
@@ -165,9 +181,8 @@ export class VoxelWorldData {
           const treeH = getTreeHeightAt(twx, twz);
           if (treeH <= 0) continue;
           const groundY = getTerrainHeight(twx, twz);
-          if (groundY >= 38) continue;
+          if (groundY >= 39) continue;
 
-          // Trunk
           if (dx >= 0 && dx < CHUNK_SIZE && dz >= 0 && dz < CHUNK_SIZE) {
             for (let ty = 1; ty <= treeH; ty++) {
               const y = groundY + ty;
@@ -176,7 +191,6 @@ export class VoxelWorldData {
             }
           }
 
-          // Layered blocky canopy
           const topY = groundY + treeH;
           for (let ly = -2; ly <= 1; ly++) {
             const radius = ly <= -1 ? 2 : 1;
@@ -188,14 +202,12 @@ export class VoxelWorldData {
               for (let ox = -radius; ox <= radius; ox++) {
                 const lx = dx + ox;
                 if (lx < 0 || lx >= CHUNK_SIZE) continue;
-                // Trim outer corners slightly for authentic Minecraft tree shape
                 if (radius === 2 && Math.abs(ox) === 2 && Math.abs(oz) === 2 && (Math.abs(ly) !== 2 || hash2(twx + ox, twz + oz, y) > 0.4)) {
                   continue;
                 }
                 const idx = localIndex(lx, y, lz);
                 if (arr[idx] === BLOCK_ID.AIR) arr[idx] = BLOCK_ID.LEAVES;
 
-                // Spawn abundant random hanging fruits underneath outer canopy layer
                 if (ly === -2 && (Math.abs(ox) >= 1 || Math.abs(oz) >= 1) && y - 1 >= 1) {
                   const fruitRoll = hash2(twx + ox * 3, twz + oz * 5, y + 99);
                   if (fruitRoll > 0.62) {
@@ -266,7 +278,6 @@ export class VoxelWorldData {
         if (deltaMap.size === 0) this.deltas.delete(key);
       }
     } else if (blockId === BLOCK_ID.AIR && base === BLOCK_ID.AIR) {
-      // Check if we broke a deterministic tree leaf/log/fruit so it stays broken cleanly
       if (prev === BLOCK_ID.OAK_LOG || prev === BLOCK_ID.LEAVES || prev === BLOCK_ID.FRUIT) {
         if (!deltaMap) {
           deltaMap = new Map<number, number>();

@@ -418,3 +418,48 @@ export async function markRaidsSeen(alerts: RaidAlertRecord[]): Promise<void> {
     // Non-blocking cleanup
   }
 }
+
+// Persistent world objects (20-slot chests, custom signs, clan flags — never deleted!)
+export async function saveWorldObject(
+  kind: 'chest' | 'sign' | 'flag',
+  coordKey: string,
+  payload: unknown,
+): Promise<void> {
+  const safeKey = `${kind}_${coordKey}`.replace(/[^a-zA-Z0-9_,-]/g, '').slice(0, 64);
+  try {
+    await setDoc(doc(db, 'world_objects', safeKey), {
+      kind,
+      payloadJson: JSON.stringify(payload).slice(0, 8000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Local backup already saved synchronously
+  }
+}
+
+export async function loadAllWorldObjects(): Promise<{
+  chests: Record<string, unknown>;
+  signs: Record<string, unknown>;
+  flags: Record<string, unknown>;
+}> {
+  const out = { chests: {} as Record<string, unknown>, signs: {} as Record<string, unknown>, flags: {} as Record<string, unknown> };
+  try {
+    const snap = await getDocs(collection(db, 'world_objects'));
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (typeof d.payloadJson !== 'string') return;
+      try {
+        const parsed: unknown = JSON.parse(d.payloadJson);
+        const rawKey = docSnap.id.replace(/^(chest|sign|flag)_/, '');
+        if (d.kind === 'chest') out.chests[rawKey] = parsed;
+        else if (d.kind === 'sign') out.signs[rawKey] = parsed;
+        else if (d.kind === 'flag') out.flags[rawKey] = parsed;
+      } catch {
+        // Skip malformed payload
+      }
+    });
+  } catch {
+    // Fallback to local cache seamlessly
+  }
+  return out;
+}

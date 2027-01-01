@@ -318,96 +318,88 @@ export function buildChunkGeometry(world: VoxelWorldData, cx: number, cz: number
         const def = BLOCKS[id];
         if (!def) continue;
 
-        // Custom mini-shapes for light items
+        // Custom mini-shapes for light items (AUTO-STICK flush to neighboring solid blocks!)
         if (def.shape === 'torch') {
-          // Real 3D slim Minecraft torch stick + glowing flame tip
-          pushQuadBox(
-            emissiveBuf,
-            lx,
-            y,
-            lz,
-            0.42,
-            0.0,
-            0.42,
-            0.58,
-            0.72,
-            0.58,
-            def.tileTop,
-            def.tileSide,
-            def.tileBottom,
-            true,
-          );
+          const onEast = isOpaqueBlock(sampleBlock(lx + 1, y, lz));
+          const onWest = isOpaqueBlock(sampleBlock(lx - 1, y, lz));
+          const onSouth = isOpaqueBlock(sampleBlock(lx, y, lz + 1));
+          const onNorth = isOpaqueBlock(sampleBlock(lx, y, lz - 1));
+          const onFloor = isOpaqueBlock(sampleBlock(lx, y - 1, lz));
+          let x0 = 0.42, x1 = 0.58, z0 = 0.42, z1 = 0.58, y0 = 0.0, y1 = 0.72;
+          if (!onFloor) {
+            y0 = 0.25; y1 = 0.85;
+            if (onEast) { x0 = 0.78; x1 = 0.99; }
+            else if (onWest) { x0 = 0.01; x1 = 0.22; }
+            else if (onSouth) { z0 = 0.78; z1 = 0.99; }
+            else if (onNorth) { z0 = 0.01; z1 = 0.22; }
+          }
+          pushQuadBox(emissiveBuf, lx, y, lz, x0, y0, z0, x1, y1, z1, def.tileTop, def.tileSide, def.tileBottom, true);
           continue;
         }
 
         if (def.shape === 'lantern') {
-          // Standing iron + glowing amber lantern
-          pushQuadBox(
-            emissiveBuf,
-            lx,
-            y,
-            lz,
-            0.28,
-            0.0,
-            0.28,
-            0.72,
-            0.56,
-            0.72,
-            def.tileTop,
-            def.tileSide,
-            def.tileBottom,
-            true,
-          );
-          pushQuadBox(
-            opaqueBuf,
-            lx,
-            y,
-            lz,
-            0.34,
-            0.56,
-            0.34,
-            0.66,
-            0.68,
-            0.66,
-            def.tileTop,
-            def.tileTop,
-            def.tileTop,
-            false,
-          );
+          const onCeil = isOpaqueBlock(sampleBlock(lx, y + 1, lz));
+          const onEast = isOpaqueBlock(sampleBlock(lx + 1, y, lz));
+          const onWest = isOpaqueBlock(sampleBlock(lx - 1, y, lz));
+          const onSouth = isOpaqueBlock(sampleBlock(lx, y, lz + 1));
+          const onNorth = isOpaqueBlock(sampleBlock(lx, y, lz - 1));
+          let x0 = 0.28, x1 = 0.72, z0 = 0.28, z1 = 0.72, y0 = 0.0, y1 = 0.56;
+          if (onCeil) {
+            y0 = 0.26; y1 = 0.82;
+            pushQuadBox(opaqueBuf, lx, y, lz, 0.46, 0.82, 0.46, 0.54, 1.0, 0.54, def.tileTop, def.tileTop, def.tileTop, false);
+          } else if (onEast) {
+            x0 = 0.56; x1 = 0.98; y0 = 0.2; y1 = 0.72;
+          } else if (onWest) {
+            x0 = 0.02; x1 = 0.44; y0 = 0.2; y1 = 0.72;
+          } else if (onSouth) {
+            z0 = 0.56; z1 = 0.98; y0 = 0.2; y1 = 0.72;
+          } else if (onNorth) {
+            z0 = 0.02; z1 = 0.44; y0 = 0.2; y1 = 0.72;
+          }
+          pushQuadBox(emissiveBuf, lx, y, lz, x0, y0, z0, x1, y1, z1, def.tileTop, def.tileSide, def.tileBottom, true);
+          pushQuadBox(opaqueBuf, lx, y, lz, x0 + 0.05, y1, z0 + 0.05, x1 - 0.05, y1 + 0.08, z1 - 0.05, def.tileTop, def.tileTop, def.tileTop, false);
           continue;
         }
 
         if (def.shape === 'bed') {
-          // 4 oak bed legs
           const leg = 0.16;
           pushQuadBox(opaqueBuf, lx, y, lz, 0.04, 0, 0.04, 0.04 + leg, 0.2, 0.04 + leg, 5, 5, 5, false);
           pushQuadBox(opaqueBuf, lx, y, lz, 0.96 - leg, 0, 0.04, 0.96, 0.2, 0.04 + leg, 5, 5, 5, false);
           pushQuadBox(opaqueBuf, lx, y, lz, 0.04, 0, 0.96 - leg, 0.04 + leg, 0.2, 0.96, 5, 5, 5, false);
           pushQuadBox(opaqueBuf, lx, y, lz, 0.96 - leg, 0, 0.96 - leg, 0.96, 0.2, 0.96, 5, 5, 5, false);
-          // Bed mattress + red blanket body
-          pushQuadBox(
-            opaqueBuf,
-            lx,
-            y,
-            lz,
-            0.04,
-            0.18,
-            0.04,
-            0.96,
-            0.56,
-            0.96,
-            def.tileTop,
-            def.tileSide,
-            def.tileBottom,
-            false,
-          );
-          // Raised fluffy white pillow
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.04, 0.18, 0.04, 0.96, 0.56, 0.96, def.tileTop, def.tileSide, def.tileBottom, false);
           pushQuadBox(opaqueBuf, lx, y, lz, 0.12, 0.56, 0.08, 0.88, 0.68, 0.34, 31, 31, 31, false);
           continue;
         }
 
+        if (def.shape === 'chest') {
+          // Slightly inset wooden treasure chest + silver clasp latch on front
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.06, 0.0, 0.06, 0.94, 0.86, 0.94, def.tileTop, 37, def.tileBottom, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.42, 0.44, 0.94, 0.58, 0.64, 0.99, 33, 33, 33, false);
+          continue;
+        }
+
+        if (def.shape === 'door') {
+          // Sleek flush door panel centered on Z (matches doorway nicely)
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.0, 0.0, 0.4, 1.0, 1.0, 0.6, def.tileTop, def.tileSide, def.tileBottom, false);
+          continue;
+        }
+
+        if (def.shape === 'flag') {
+          // Tall wooden pole + bright waving clan cloth banner
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.46, 0.0, 0.46, 0.54, 1.85, 0.54, 9, 9, 9, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.54, 1.05, 0.47, 1.38, 1.75, 0.53, def.tileTop, def.tileSide, def.tileTop, false);
+          continue;
+        }
+
+        if (def.shape === 'sign') {
+          // Classic Minecraft standing wooden sign / tabela
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.45, 0.0, 0.45, 0.55, 0.52, 0.55, 9, 9, 9, false);
+          pushQuadBox(opaqueBuf, lx, y, lz, 0.05, 0.46, 0.44, 0.95, 0.96, 0.56, def.tileTop, def.tileSide, def.tileTop, false);
+          continue;
+        }
+
         if (def.shape === 'fruit') {
-          // Juicy hanging orchard fruit + short wooden stem
           pushQuadBox(opaqueBuf, lx, y, lz, 0.25, 0.22, 0.25, 0.75, 0.72, 0.75, def.tileTop, def.tileSide, def.tileBottom, false);
           pushQuadBox(opaqueBuf, lx, y, lz, 0.46, 0.72, 0.46, 0.54, 1.0, 0.54, 9, 9, 9, false);
           continue;

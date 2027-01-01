@@ -90,8 +90,10 @@ async function startServer() {
   });
 
   // In-memory authoritative real-time state
-  const players = new Map<string, PlayerState>();
-  const recentBlocks = new Map<string, number>(); // "x,y,z" -> blockId (keeps session sync fresh for late joiners)
+  const players = new Map<string, PlayerState & { armorTier: number }>();
+  const recentBlocks = new Map<string, number>();
+  const signStore = new Map<string, { key: string; wx: number; wy: number; wz: number; text: string; size: string; color: string; bgColor: string; ownerId: string }>();
+  const flagStore = new Map<string, { key: string; wx: number; wy: number; wz: number; clanName: string; color: string; ownerId: string }>();
   const chatHistory: ChatMessage[] = [];
 
   app.get('/api/health', (_req, res) => {
@@ -127,16 +129,16 @@ async function startServer() {
         let spawnX = Number.isFinite(payload?.x) ? Number(payload.x) : 0.5;
         let spawnZ = Number.isFinite(payload?.z) ? Number(payload.z) : 6.5;
 
-        // If new player has no saved bed and others are online, spawn 50-100m from nearest active player
+        // Spawn RIGHT NEXT TO an active player (3–6 blocks away) so players find each other immediately!
         if (!payload?.hasBed && players.size > 0) {
           const anchor = Array.from(players.values())[0];
           const angle = Math.random() * Math.PI * 2;
-          const dist = 50 + Math.random() * 50; // strictly 50..100m
-          spawnX = Math.max(-114, Math.min(114, Math.round(anchor.x + Math.cos(angle) * dist) + 0.5));
-          spawnZ = Math.max(-114, Math.min(114, Math.round(anchor.z + Math.sin(angle) * dist) + 0.5));
+          const dist = 3 + Math.random() * 3;
+          spawnX = Math.max(-180, Math.min(180, Math.round(anchor.x + Math.cos(angle) * dist) + 0.5));
+          spawnZ = Math.max(-180, Math.min(180, Math.round(anchor.z + Math.sin(angle) * dist) + 0.5));
         }
 
-        const state: PlayerState = {
+        const state: PlayerState & { armorTier: number } = {
           socketId: socket.id,
           playerId,
           name,
@@ -144,6 +146,7 @@ async function startServer() {
           skin,
           hp: 100,
           lastHitAt: 0,
+          armorTier: 0,
           x: spawnX,
           y: Number.isFinite(payload?.y) ? Number(payload.y) : 23.05,
           z: spawnZ,
@@ -159,13 +162,7 @@ async function startServer() {
 
         players.set(socket.id, state);
 
-        // Send snapshot of nearby players (1000-player ready!), recent chat, and session block deltas
-        const others = Array.from(players.values()).filter((p) => {
-          if (p.socketId === socket.id) return false;
-          const dx = p.x - state.x;
-          const dz = p.z - state.z;
-          return dx * dx + dz * dz <= 72 * 72;
-        });
+        const others = Array.from(players.values()).filter((p) => p.socketId !== socket.id);
         const sessionBlocks: BlockDelta[] = [];
         recentBlocks.forEach((blockId, key) => {
           const [wx, wy, wz] = key.split(',').map(Number);
@@ -176,6 +173,8 @@ async function startServer() {
           players: others,
           chat: chatHistory.slice(-30),
           blocks: sessionBlocks.slice(-4000),
+          signs: Array.from(signStore.values()),
+          flags: Array.from(flagStore.values()),
           onlineCount: players.size,
           spawnXZ: !payload?.hasBed && players.size > 1 ? { x: spawnX, z: spawnZ } : null,
         });
@@ -215,15 +214,14 @@ async function startServer() {
         const p = players.get(socket.id);
         if (!p) return;
         if (!Number.isFinite(payload?.x) || !Number.isFinite(payload?.y) || !Number.isFinite(payload?.z)) return;
-        p.x = Math.max(-130, Math.min(130, payload.x));
+        p.x = Math.max(-190, Math.min(190, payload.x));
         p.y = Math.max(0, Math.min(96, payload.y));
-        p.z = Math.max(-130, Math.min(130, payload.z));
+        p.z = Math.max(-190, Math.min(190, payload.z));
         p.yaw = Number.isFinite(payload.yaw) ? payload.yaw : 0;
         p.pitch = Number.isFinite(payload.pitch) ? payload.pitch : 0;
         p.moving = Boolean(payload.moving);
         if (typeof payload.speaking === 'boolean') p.speaking = payload.speaking;
 
-        // Spatial interest management: only send moves to players within 64 blocks (scales to 1000+ players!)
         const movePayload = {
           socketId: socket.id,
           x: p.x,
@@ -238,34 +236,45 @@ async function startServer() {
           if (sid === socket.id) return;
           const dx = other.x - p.x;
           const dz = other.z - p.z;
-          if (dx * dx + dz * dz <= 64 * 64) {
+          if (dx * dx + dz * dz <= 180 * 180) {
             io.to(sid).emit('player:moved', movePayload);
           }
         });
       },
     );
 
+    socket.on('player:armor', (payload: { tier?: number }) => {
+      const p = players.get(socket.id);
+      if (!p) return;
+      p.armorTier = Math.max(0, Math.min(3, Math.round(Number(payload?.tier || 0))));
+    });
+
     socket.on('player:swing', () => {
       socket.broadcast.emit('player:swung', { socketId: socket.id });
     });
 
-    // Combat: 100 HP, 10 axe hits to kill (10 damage per hit)
-    socket.on('player:attack', (payload: { targetSocketId?: string }) => {
+    // Combat: 100 HP, upgraded swords deal higher damage & victim armor reduces damage
+    socket.on('player:attack', (payload: { targetSocketId?: string; damage?: number }) => {
       const attacker = players.get(socket.id);
       const targetId = sanitizeText(payload?.targetSocketId, 64);
       const victim = players.get(targetId);
       if (!attacker || !victim || victim.socketId === attacker.socketId) return;
 
       const now = Date.now();
-      if (now - victim.lastHitAt < 320) return; // Anti-spam hit cooldown
+      if (now - victim.lastHitAt < 320) return;
       const dist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y, victim.z - attacker.z);
       if (dist > 6.5) return;
 
+      const baseDmg = Math.max(10, Math.min(48, Math.round(Number(payload?.damage || 10))));
+      const armorMult = [1, 0.8, 0.6, 0.4][victim.armorTier] ?? 1;
+      const finalDmg = Math.max(4, Math.round(baseDmg * armorMult));
+
       victim.lastHitAt = now;
-      victim.hp = Math.max(0, victim.hp - 10);
+      victim.hp = Math.max(0, victim.hp - finalDmg);
 
       io.to(victim.socketId).emit('player:damaged', {
         hp: victim.hp,
+        damage: finalDmg,
         attackerName: attacker.name,
         attackerClan: attacker.clanName,
         dirX: victim.x - attacker.x,
@@ -323,8 +332,8 @@ async function startServer() {
       const wz = Math.floor(Number(payload?.wz));
       const blockId = Math.floor(Number(payload?.blockId));
       if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
-      if (wx < -128 || wx > 127 || wz < -128 || wz > 127 || wy < 1 || wy >= 80) return;
-      if (blockId < 0 || blockId > 30) return;
+      if (wx < -192 || wx > 191 || wz < -192 || wz > 191 || wy < 1 || wy >= 96) return;
+      if (blockId < 0 || blockId > 34) return;
 
       const key = `${wx},${wy},${wz}`;
       if (recentBlocks.size > 12000 && !recentBlocks.has(key)) {
@@ -332,6 +341,10 @@ async function startServer() {
         if (firstKey) recentBlocks.delete(firstKey);
       }
       recentBlocks.set(key, blockId);
+      if (blockId === 0) {
+        signStore.delete(key);
+        flagStore.delete(key);
+      }
 
       const p = players.get(socket.id);
       socket.broadcast.emit('block:changed', {
@@ -343,6 +356,58 @@ async function startServer() {
         byName: p?.name ?? 'Oyunçu',
         byClan: p?.clanName ?? '',
       });
+    });
+
+    // Random ore respawn after 3-6 minutes
+    socket.on('ore:mined', (payload: { wx: number; wy: number; wz: number; ore: string }) => {
+      const wx = Math.floor(Number(payload?.wx));
+      const wy = Math.floor(Number(payload?.wy));
+      const wz = Math.floor(Number(payload?.wz));
+      const blockId = payload?.ore === 'gold' ? 29 : 28;
+      if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
+      const delayMs = (180 + Math.floor(Math.random() * 180)) * 1000;
+      setTimeout(() => {
+        const rx = wx + Math.floor((Math.random() - 0.5) * 4);
+        const rz = wz + Math.floor((Math.random() - 0.5) * 4);
+        const tx = Math.max(-190, Math.min(190, rx));
+        const tz = Math.max(-190, Math.min(190, rz));
+        recentBlocks.set(`${tx},${wy},${tz}`, blockId);
+        io.emit('block:changed', { wx: tx, wy, wz: tz, blockId });
+      }, delayMs);
+    });
+
+    socket.on('sign:set', (payload: { key: string; wx: number; wy: number; wz: number; text: string; size: string; color: string; bgColor: string; ownerId: string }) => {
+      const key = sanitizeText(payload?.key, 40);
+      if (!key) return;
+      const rec = {
+        key,
+        wx: Math.floor(Number(payload.wx)),
+        wy: Math.floor(Number(payload.wy)),
+        wz: Math.floor(Number(payload.wz)),
+        text: sanitizeText(payload.text, 64) || 'Tabela',
+        size: payload.size === 'sm' || payload.size === 'lg' ? payload.size : 'md',
+        color: sanitizeText(payload.color, 16) || '#facc15',
+        bgColor: sanitizeText(payload.bgColor, 16) || '#3b2410',
+        ownerId: sanitizeText(payload.ownerId, 48),
+      };
+      signStore.set(key, rec);
+      io.emit('sign:updated', rec);
+    });
+
+    socket.on('flag:set', (payload: { key: string; wx: number; wy: number; wz: number; clanName: string; color: string; ownerId: string }) => {
+      const key = sanitizeText(payload?.key, 40);
+      if (!key) return;
+      const rec = {
+        key,
+        wx: Math.floor(Number(payload.wx)),
+        wy: Math.floor(Number(payload.wy)),
+        wz: Math.floor(Number(payload.wz)),
+        clanName: sanitizeText(payload.clanName, 20),
+        color: sanitizeText(payload.color, 16) || '#dc2626',
+        ownerId: sanitizeText(payload.ownerId, 48),
+      };
+      flagStore.set(key, rec);
+      io.emit('flag:updated', rec);
     });
 
     socket.on('raid:event', (payload: { victimId: string; kind: 'bed_destroyed' | 'house_damaged' }) => {
