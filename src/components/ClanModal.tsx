@@ -60,6 +60,7 @@ export function ClanModal({
   const [nameInput, setNameInput] = useState('');
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<ClanRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const touchRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
@@ -110,7 +111,7 @@ export function ClanModal({
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
       <div
-        className="mc-panel modal-scroll w-full max-w-md rounded-xl p-5 space-y-4 text-white max-h-[90dvh] overflow-y-auto"
+        className="mc-panel modal-scroll w-full max-w-md rounded-xl p-5 space-y-4 text-white max-h-full overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => {
           const touch = e.changedTouches[0];
@@ -145,6 +146,34 @@ export function ClanModal({
           </button>
         </div>
 
+        {confirmDelete && (
+          <div className="rounded-lg border border-red-400/60 bg-red-950/60 p-3 space-y-2">
+            <div className="text-xs text-red-100">
+              «{confirmDelete.name}» klanını silmək istədiyinə əminsən? Bu əməliyyat geri qaytarılmır.
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmDelete;
+                  setConfirmDelete(null);
+                  void onDeleteClan(target);
+                }}
+                className="flex-1 rounded-lg bg-red-600 hover:bg-red-500 py-1.5 text-xs font-bold text-white cursor-pointer"
+              >
+                Bəli, sil
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="flex-1 rounded-lg bg-white/10 hover:bg-white/20 py-1.5 text-xs font-semibold text-white/85 cursor-pointer"
+              >
+                Ləğv et
+              </button>
+            </div>
+          </div>
+        )}
+
         {currentClanName ? (
           <div className="rounded-lg bg-red-500/15 border border-red-400/40 p-3 flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -158,7 +187,7 @@ export function ClanModal({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void onDeleteClan(myClan)}
+                  onClick={() => setConfirmDelete(myClan)}
                   className="rounded-lg bg-red-700 hover:bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
                 >
                   Klanı bağla
@@ -364,7 +393,7 @@ export function ClanModal({
                       {isAdmin && (
                         <button
                           type="button"
-                          onClick={() => void onDeleteClan(c)}
+                          onClick={() => setConfirmDelete(c)}
                           title="Klanı bağla"
                           className="flex h-7 w-7 items-center justify-center rounded-md bg-red-700 hover:bg-red-600 text-white cursor-pointer"
                         >

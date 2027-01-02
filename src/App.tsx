@@ -26,6 +26,7 @@ import {
   Shield,
   ShieldCheck,
   ShoppingBag,
+  Trash2,
   Type,
   User as UserIcon,
   Users,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import { testConnection } from './firebase/config';
 import { applyScreenRotation, screenDeltaToGame } from './game/screen';
+import { useRotationScroll } from './game/scroll';
 import { installTouchGuards } from './game/touchGuard';
 import {
   clearPlayerClan,
@@ -118,6 +120,16 @@ import {
 } from './voxel/avatar';
 
 type CatalogTab = 'all' | BlockCategory;
+
+function formatBanTime(ms: number): string {
+  const totalMin = Math.max(0, Math.ceil(ms / 60_000));
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) return `${days} gün ${hours} saat`;
+  if (hours > 0) return `${hours} saat ${mins} dəq`;
+  return `${mins} dəq`;
+}
 
 const DEFAULT_RENDER_URL = 'https://onc-h4wi.onrender.com';
 const KEEP_ALIVE_URL = `${DEFAULT_RENDER_URL}/api/health`;
@@ -313,6 +325,31 @@ function VoxelGame() {
 
   const isOwner = useMemo(() => isOwnerPlayer(identity.playerId), [identity.playerId]);
   const [ownerOpen, setOwnerOpen] = useState(false);
+  const [ownerBans, setOwnerBans] = useState<Array<{ playerId: string; name: string; until: number }>>([]);
+  const [ownerClanConfirmId, setOwnerClanConfirmId] = useState<string | null>(null);
+  const [banInfo, setBanInfo] = useState<{ until: number; reason: string } | null>(null);
+  const [banNow, setBanNow] = useState(Date.now());
+  const catalogScroll = useRotationScroll();
+  const ownerScroll = useRotationScroll();
+
+  // Load clans and ban list when the admin panel opens; tick the ban countdown
+  useEffect(() => {
+    if (!ownerOpen) return;
+    setOwnerClanConfirmId(null);
+    void loadAllClans().then(setClans).catch(() => {});
+    socketRef.current?.emit('owner:bans_get');
+  }, [ownerOpen]);
+
+  useEffect(() => {
+    if (!banInfo) return;
+    setBanNow(Date.now());
+    const id = window.setInterval(() => setBanNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [banInfo]);
+
+  useEffect(() => {
+    if (banInfo && banNow >= banInfo.until) setBanInfo(null);
+  }, [banInfo, banNow]);
   const [ownerGod, setOwnerGod] = useState(true);
   const ownerGodRef = useRef(true);
   useEffect(() => {
@@ -391,6 +428,7 @@ function VoxelGame() {
       applyScreenRotation();
       syncTelegramSafeArea();
     };
+    window.addEventListener('pointerdown', onGesture, { passive: true });
     window.addEventListener('touchend', onGesture, { passive: true });
     window.addEventListener('click', onGesture, { passive: true });
     window.addEventListener('keydown', onGesture);
@@ -403,6 +441,7 @@ function VoxelGame() {
     return () => {
       uninstallTouchGuards();
       window.clearTimeout(lateTgTimer);
+      window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('touchend', onGesture);
       window.removeEventListener('click', onGesture);
       window.removeEventListener('keydown', onGesture);
@@ -1192,6 +1231,31 @@ function VoxelGame() {
       setInLobby(true);
     });
 
+    socket.on('owner:bans_list', (list?: Array<{ playerId: string; name: string; until: number }>) => {
+      setOwnerBans(
+        Array.isArray(list)
+          ? list.map((b) => ({ playerId: String(b.playerId), name: String(b.name || b.playerId), until: Number(b.until) || 0 }))
+          : [],
+      );
+    });
+
+    socket.on('owner:banned', (d: { until?: number; reason?: string }) => {
+      joinRequestedRef.current = false;
+      hasJoinedWorldRef.current = false;
+      const until = typeof d?.until === 'number' ? d.until : Date.now() + 60 * 60_000;
+      setBanInfo({ until, reason: d?.reason || 'Oyun sahibi səni serverdən qadağan etdi.' });
+      setInLobby(true);
+    });
+
+    socket.on('ban:blocked', (d: { until?: number; remainingMs?: number }) => {
+      joinRequestedRef.current = false;
+      hasJoinedWorldRef.current = false;
+      setLoadingWorld(false);
+      const until = typeof d?.until === 'number' ? d.until : Date.now() + (Number(d?.remainingMs) || 60 * 60_000);
+      setBanInfo({ until, reason: 'Serverdən qadağan olunmusan.' });
+      setInLobby(true);
+    });
+
     socket.on('clan:kicked', (d: { reason?: string }) => {
       const hadClanId = profileRef.current.clanId;
       setClanId('');
@@ -1908,10 +1972,12 @@ function VoxelGame() {
   }, [cancelBedReturn, showToast]);
 
   const handleEnterWorld = () => {
+    if (banInfo && banInfo.until > Date.now()) return;
     sfx.unlock();
     // Fullscreen must be requested inside this tap/click gesture
     ensureFullscreen();
     tryLockLandscape();
+    applyScreenRotation();
     if (loadingWorld) return;
     setLoadingWorld(true);
     setLoadPct(0);
@@ -2226,6 +2292,21 @@ function VoxelGame() {
             >
               Rədd et
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Server ban screen (hourly / daily ban by admin) */}
+      {banInfo && banInfo.until > banNow && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/92 p-6 text-white">
+          <div className="mc-panel w-full max-w-xs rounded-2xl border border-red-500/60 p-5 flex flex-col items-center gap-3 text-center">
+            <AlertTriangle className="h-8 w-8 text-red-400" />
+            <div className="font-pixel text-sm text-red-400">SERVERDƏN QADAĞAN</div>
+            <p className="text-xs text-white/80">{banInfo.reason}</p>
+            <div className="w-full rounded-lg bg-black/45 py-2 font-mono-hud text-lg text-red-300">
+              {formatBanTime(banInfo.until - banNow)}
+            </div>
+            <p className="text-[11px] text-white/55">Müddət bitəndə serverə yenidən girə bilərsən.</p>
           </div>
         </div>
       )}
@@ -2731,8 +2812,8 @@ function VoxelGame() {
       {/* Creative Blocks & Lights Catalog Modal */}
       {catalogOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-4" onClick={() => setCatalogOpen(false)}>
-          <div className="mc-panel w-full max-w-2xl rounded-xl p-4 sm:p-5 text-white" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/15">
+          <div className="mc-panel flex max-h-full w-full max-w-2xl flex-col rounded-xl p-4 sm:p-5 text-white" onClick={(e) => e.stopPropagation()}>
+            <div className="flex shrink-0 items-center justify-between gap-3 pb-3 border-b border-white/15">
               <div>
                 <h2 className="font-pixel text-sm sm:text-base text-yellow-300">{t.blocks.toUpperCase()} &amp; {t.lights.toUpperCase()}</h2>
                 <p className="text-xs text-white/65 mt-0.5">
@@ -2744,7 +2825,7 @@ function VoxelGame() {
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2 py-3">
+            <div className="flex shrink-0 flex-wrap gap-2 py-3">
               {([
                 ['all', t.all],
                 ['blocks', t.houseBlocks],
@@ -2766,7 +2847,10 @@ function VoxelGame() {
               ))}
             </div>
 
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 max-h-[55vh] overflow-y-auto pr-1">
+            <div
+              className="modal-scroll grid min-h-0 flex-1 grid-cols-3 content-start gap-2 overflow-y-auto pr-1 sm:grid-cols-5"
+              {...catalogScroll}
+            >
               {filteredCatalog.map((b) => (
                 <button
                   key={b.id}
@@ -3148,10 +3232,10 @@ function VoxelGame() {
           onClick={() => setOwnerOpen(false)}
         >
           <div
-            className="mc-panel w-full max-w-md rounded-xl border border-amber-400/50 p-4 sm:p-5 text-white space-y-3"
+            className="mc-panel flex max-h-full w-full max-w-md flex-col rounded-xl border border-amber-400/50 p-4 sm:p-5 text-white"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
+            <div className="flex shrink-0 items-center justify-between border-b border-white/15 pb-2.5">
               <div className="flex items-center gap-2 text-amber-300">
                 <Crown className="h-5 w-5" />
                 <h2 className="font-pixel text-sm">SAHİB PANELİ</h2>
@@ -3165,6 +3249,7 @@ function VoxelGame() {
               </button>
             </div>
 
+            <div className="modal-scroll mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto pr-1" {...ownerScroll}>
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
@@ -3294,7 +3379,7 @@ function VoxelGame() {
                         {p.clanName && <span className="text-red-400 font-semibold mr-1">{p.clanName}</span>}
                         {p.name}
                       </span>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
@@ -3321,11 +3406,142 @@ function VoxelGame() {
                         >
                           Kick
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            socketRef.current?.emit('owner:ban', {
+                              targetPlayerId: p.playerId,
+                              targetName: p.name,
+                              durationMs: 60 * 60_000,
+                            });
+                            showToast(`${p.name} 1 saat qadağan edildi.`);
+                          }}
+                          className="rounded-md bg-orange-600 hover:bg-orange-500 px-2 py-1 text-[10px] font-bold text-white cursor-pointer"
+                        >
+                          Ban 1 saat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            socketRef.current?.emit('owner:ban', {
+                              targetPlayerId: p.playerId,
+                              targetName: p.name,
+                              durationMs: 24 * 60 * 60_000,
+                            });
+                            showToast(`${p.name} 1 gün qadağan edildi.`);
+                          }}
+                          className="rounded-md bg-red-800 hover:bg-red-700 px-2 py-1 text-[10px] font-bold text-white cursor-pointer"
+                        >
+                          Ban 1 gün
+                        </button>
                       </div>
                     </div>
                   ))
                 )}
               </div>
+            </div>
+
+            {/* Banned players list with unban */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-white/75">
+                Qadağan edilənlər ({ownerBans.filter((b) => b.until > banNow).length})
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                {ownerBans.filter((b) => b.until > banNow).length === 0 ? (
+                  <p className="text-[11px] text-white/50 py-2 text-center">Qadağan edilən oyunçu yoxdur.</p>
+                ) : (
+                  ownerBans
+                    .filter((b) => b.until > banNow)
+                    .map((b) => (
+                      <div
+                        key={b.playerId}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5"
+                      >
+                        <span className="min-w-0">
+                          <span className="block text-xs text-white truncate">{b.name}</span>
+                          <span className="block text-[10px] text-red-300 font-mono-hud">
+                            {formatBanTime(b.until - banNow)} qaldı
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            socketRef.current?.emit('owner:unban', { targetPlayerId: b.playerId });
+                            showToast(`${b.name} azad edildi.`);
+                          }}
+                          className="rounded-md bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[10px] font-bold text-white shrink-0 cursor-pointer"
+                        >
+                          Aç
+                        </button>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
+
+            {/* Clans list with delete confirmation */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white/75">Klanlar ({clans.length})</span>
+                <button
+                  type="button"
+                  onClick={() => void loadAllClans().then(setClans).catch(() => {})}
+                  className="mc-btn rounded-md px-2 py-1 text-[10px] font-semibold text-white/80 cursor-pointer"
+                >
+                  Yenilə
+                </button>
+              </div>
+              <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                {clans.length === 0 ? (
+                  <p className="text-[11px] text-white/50 py-2 text-center">Klan yoxdur.</p>
+                ) : (
+                  clans.map((c) => (
+                    <div
+                      key={c.clanId}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5"
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold text-red-400 truncate">{c.name}</span>
+                        <span className="block text-[10px] text-white/55 truncate">
+                          {c.memberCount} üzv · {c.ownerName}
+                        </span>
+                      </span>
+                      {ownerClanConfirmId === c.clanId ? (
+                        <span className="flex items-center gap-1 shrink-0">
+                          <span className="text-[10px] text-red-200">Əminsən?</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOwnerClanConfirmId(null);
+                              void handleDeleteClan(c);
+                            }}
+                            className="rounded-md bg-red-600 hover:bg-red-500 px-2 py-1 text-[10px] font-bold text-white cursor-pointer"
+                          >
+                            Bəli, sil
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOwnerClanConfirmId(null)}
+                            className="rounded-md bg-white/10 hover:bg-white/20 px-2 py-1 text-[10px] font-semibold text-white/85 cursor-pointer"
+                          >
+                            Ləğv
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setOwnerClanConfirmId(c.clanId)}
+                          title="Klanı sil"
+                          className="flex h-7 w-7 items-center justify-center rounded-md bg-red-700 hover:bg-red-600 text-white shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
             </div>
           </div>
         </div>

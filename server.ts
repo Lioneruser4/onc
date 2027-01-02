@@ -110,6 +110,24 @@ async function startServer() {
   const clanRequests = new Map<string, { playerId: string; playerName: string; clanId: string; clanName: string; ownerId: string }>();
   const clanInvites = new Map<string, { playerId: string; clanId: string; clanName: string; ownerId: string; ownerName: string }>();
   const chatHistory: ChatMessage[] = [];
+  // Server bans by playerId: admin can ban for 1 hour or 1 day
+  interface BanRecord {
+    playerId: string;
+    name: string;
+    until: number;
+    bannedAt: number;
+    durationMs: number;
+  }
+  const bans = new Map<string, BanRecord>();
+  const activeBanList = (): BanRecord[] => {
+    const now = Date.now();
+    const alive: BanRecord[] = [];
+    bans.forEach((ban, id) => {
+      if (ban.until <= now) bans.delete(id);
+      else alive.push(ban);
+    });
+    return alive;
+  };
 
   const sendToPlayerId = (playerId: string, event: string, payload: unknown): void => {
     if (!playerId) return;
@@ -164,6 +182,21 @@ async function startServer() {
         const clanName = sanitizeText(payload?.clanName, 20);
         const skin = sanitizeText(payload?.skin, 42);
 
+        // Block banned players from the server until their ban ends
+        const activeBan = bans.get(playerId);
+        if (activeBan) {
+          if (activeBan.until > Date.now()) {
+            socket.emit('ban:blocked', {
+              playerId: activeBan.playerId,
+              name: activeBan.name,
+              until: activeBan.until,
+              remainingMs: activeBan.until - Date.now(),
+            });
+            return;
+          }
+          bans.delete(playerId);
+        }
+
         let spawnX = Number.isFinite(payload?.x) ? Number(payload.x) : 0.5;
         let spawnZ = Number.isFinite(payload?.z) ? Number(payload.z) : 6.5;
 
@@ -204,6 +237,10 @@ async function startServer() {
         };
 
         players.set(socket.id, state);
+
+        if (playerId === OWNER_PLAYER_ID) {
+          socket.emit('owner:bans_list', activeBanList());
+        }
 
         const others = Array.from(players.values()).filter((p) => p.socketId !== socket.id);
         const sessionBlocks: BlockDelta[] = [];
@@ -438,6 +475,55 @@ async function startServer() {
         targetSocket.emit('owner:kicked', { reason: 'Oyun sahibi tərəfindən çıxarıldınız.' });
         targetSocket.disconnect(true);
       }
+    });
+
+    // Owner-only: ban a player from the server (hourly / daily) and kick them now
+    socket.on('owner:ban', (payload: { targetPlayerId?: string; targetName?: string; durationMs?: number }) => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      const targetPlayerId = sanitizeText(payload?.targetPlayerId, 48);
+      if (!targetPlayerId || targetPlayerId === OWNER_PLAYER_ID) return;
+      const rawDuration = Math.round(Number(payload?.durationMs) || 0);
+      const durationMs = Math.max(60_000, Math.min(30 * 24 * 60 * 60_000, rawDuration || 60 * 60_000));
+      const targetName = sanitizeText(payload?.targetName, 28) || targetPlayerId;
+      const rec: BanRecord = {
+        playerId: targetPlayerId,
+        name: targetName,
+        until: Date.now() + durationMs,
+        bannedAt: Date.now(),
+        durationMs,
+      };
+      bans.set(targetPlayerId, rec);
+      const targetSocketIds: string[] = [];
+      players.forEach((pl, sid) => {
+        if (pl.playerId === targetPlayerId) targetSocketIds.push(sid);
+      });
+      for (const sid of targetSocketIds) {
+        const ts = io.sockets.sockets.get(sid);
+        if (!ts) continue;
+        ts.emit('owner:banned', {
+          until: rec.until,
+          durationMs,
+          reason: 'Oyun sahibi səni serverdən qadağan etdi.',
+        });
+        ts.disconnect(true);
+      }
+      sendToPlayerId(OWNER_PLAYER_ID, 'owner:bans_list', activeBanList());
+    });
+
+    socket.on('owner:unban', (payload: { targetPlayerId?: string }) => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      const targetPlayerId = sanitizeText(payload?.targetPlayerId, 48);
+      if (!targetPlayerId) return;
+      bans.delete(targetPlayerId);
+      sendToPlayerId(OWNER_PLAYER_ID, 'owner:bans_list', activeBanList());
+    });
+
+    socket.on('owner:bans_get', () => {
+      const p = players.get(socket.id);
+      if (!p || p.playerId !== OWNER_PLAYER_ID) return;
+      socket.emit('owner:bans_list', activeBanList());
     });
 
     // Fruit respawn after 5-10 minutes
