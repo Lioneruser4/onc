@@ -21,6 +21,9 @@ interface TelegramWebApp {
   unlockOrientation?: () => void;
   isVersionAtLeast?: (version: string) => boolean;
   isFullscreen?: boolean;
+  platform?: string;
+  setHeaderColor?: (color: string) => void;
+  setBackgroundColor?: (color: string) => void;
   safeAreaInset?: SafeInset;
   contentSafeAreaInset?: SafeInset;
   onEvent?: (event: string, cb: () => void) => void;
@@ -70,6 +73,25 @@ export function isTouchDevice(): boolean {
     navigator.maxTouchPoints > 0 ||
     window.matchMedia('(pointer: coarse)').matches
   );
+}
+
+// Telegram mobile WebView can report 0 touch points on some Android phones,
+// so also detect the Telegram platform and the mobile user agent.
+export function isTelegramMobile(): boolean {
+  const platform = (window.Telegram?.WebApp?.platform || '').toLowerCase();
+  if (!platform) return false;
+  return platform === 'ios' || platform === 'android' || platform === 'android_x' || platform === 'webrtc';
+}
+
+export function isLikelyPhone(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isTouchDevice()) return true;
+  if (isTelegramMobile()) return true;
+  try {
+    return /iPhone|iPod|Android|Mobile/i.test(navigator.userAgent || '');
+  } catch {
+    return false;
+  }
 }
 
 export function syncTelegramSafeArea(): void {
@@ -199,16 +221,19 @@ function requestTelegramFullscreen(tg: TelegramWebApp): boolean {
   }
 }
 
-export function initTelegramFullscreen(): void {
+export function initTelegramFullscreen(onViewportChange?: () => void): void {
   const tg = window.Telegram?.WebApp;
   if (tg) {
     try {
       tg.ready?.();
       tg.disableVerticalSwipes?.();
+      tg.setHeaderColor?.('#1a222d');
+      tg.setBackgroundColor?.('#1a222d');
       if (!fullscreenListenersBound) {
         fullscreenListenersBound = true;
         const onChange = () => {
           syncTelegramSafeArea();
+          onViewportChange?.();
           if (window.innerWidth > window.innerHeight) lockIfLandscape();
         };
         tg.onEvent?.('safeAreaChanged', onChange);
@@ -217,7 +242,10 @@ export function initTelegramFullscreen(): void {
           onChange();
           tryLockLandscape();
         });
-        tg.onEvent?.('viewportChanged', onChange);
+        tg.onEvent?.('viewportChanged', () => {
+          onChange();
+          tryLockLandscape();
+        });
         tg.onEvent?.('activated', () => {
           requestTelegramFullscreen(tg);
           onChange();
@@ -231,6 +259,7 @@ export function initTelegramFullscreen(): void {
   if (tg) requestTelegramFullscreen(tg);
   else requestBrowserDocumentFullscreen();
   syncTelegramSafeArea();
+  onViewportChange?.();
   tryLockLandscape();
 }
 

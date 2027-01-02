@@ -363,7 +363,11 @@ function VoxelGame() {
 
   // Auto fullscreen everywhere: Telegram Mini App + normal browsers (retry on first touch/click)
   useEffect(() => {
-    initTelegramFullscreen();
+    const syncViewport = () => {
+      applyScreenRotation();
+      syncTelegramSafeArea();
+    };
+    initTelegramFullscreen(syncViewport);
     const uninstallTouchGuards = installTouchGuards();
     applyScreenRotation();
     let lastGestureAt = 0;
@@ -372,15 +376,15 @@ function VoxelGame() {
       const now = Date.now();
       if (now - lastGestureAt < 1200) return;
       lastGestureAt = now;
-      if (!window.Telegram?.WebApp?.isFullscreen || !document.fullscreenElement) {
-        ensureFullscreen();
-      }
+      const tg = window.Telegram?.WebApp;
+      const needFullscreen = tg ? !tg.isFullscreen : !document.fullscreenElement;
+      if (needFullscreen) ensureFullscreen();
+      else tryLockLandscape();
     };
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        initTelegramFullscreen();
-        applyScreenRotation();
-        syncTelegramSafeArea();
+        initTelegramFullscreen(syncViewport);
+        syncViewport();
       }
     };
     const onResize = () => {
@@ -390,7 +394,8 @@ function VoxelGame() {
     window.addEventListener('touchend', onGesture, { passive: true });
     window.addEventListener('click', onGesture, { passive: true });
     window.addEventListener('keydown', onGesture);
-    const lateTgTimer = window.setTimeout(() => initTelegramFullscreen(), 700);
+    document.addEventListener('fullscreenchange', onResize);
+    const lateTgTimer = window.setTimeout(() => initTelegramFullscreen(syncViewport), 700);
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
@@ -401,6 +406,7 @@ function VoxelGame() {
       window.removeEventListener('touchend', onGesture);
       window.removeEventListener('click', onGesture);
       window.removeEventListener('keydown', onGesture);
+      document.removeEventListener('fullscreenchange', onResize);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);

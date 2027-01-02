@@ -39,8 +39,8 @@
   position: fixed;
   top: 0;
   left: 0;
-  width: 100dvh;
-  height: 100dvw;
+  width: var(--rot-w, 100dvh);
+  height: var(--rot-h, 100dvw);
   overflow: hidden;
   transform: rotate(90deg) translateY(-100%);
   transform-origin: top left;
